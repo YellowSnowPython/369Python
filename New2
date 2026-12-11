@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+
+<title>Synced workbook</title>
+
+<style>
+body {
+    font: 15px system-ui;
+    color: #173b35;
+    background: #f3f7f5;
+    margin: 4vw;
+}
+
+main {
+    max-width: 1200px;
+    margin: auto;
+}
+
+nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+button, input, select {
+    padding: 10px;
+    border: 1px solid #bdd2ca;
+    border-radius: 7px;
+    font: inherit;
+}
+
+button {
+    background: #00674f;
+    color: white;
+    cursor: pointer;
+}
+
+button:disabled {
+    opacity: .5;
+}
+
+section {
+    overflow: auto;
+    max-height: 62vh;
+    background: white;
+}
+
+table {
+    border-collapse: separate;
+    border-spacing: 0;
+    min-width: 100%;
+}
+
+td {
+    padding: 8px 12px;
+    border: 1px solid #e1ebe6;
+    white-space: pre;
+}
+
+tr:first-child td,
+td:first-child {
+    background: #deeee6;
+    font-weight: bold;
+}
+
+tr:first-child td {
+    position: sticky;
+    top: 0;
+}
+</style>
+
+</head>
+
+<body>
+
+<main>
+
+<h1>Synced workbook</h1>
+
+<nav>
+    <button id="pick">Choose .xlsx file</button>
+
+    <input id="file" type="file" accept=".xlsx" hidden>
+
+    <button id="refresh" hidden>Refresh</button>
+
+    <button id="remember" hidden>Remember file</button>
+
+    <button id="forget" hidden>Forget file</button>
+</nav>
+
+<p id="status" role="status">
+    Choose a workbook from your OneDrive folder.
+</p>
+
+<nav>
+    <select id="sheet" aria-label="Worksheet"></select>
+
+    <input
+        id="search"
+        type="search"
+        placeholder="Filter rows"
+    >
+
+    <button id="json" disabled>Export JSON</button>
+</nav>
+
+<p id="count"></p>
+
+<section>
+    <table id="grid"></table>
+</section>
+
+</main>
+
+<script>
+
+"use strict";
+
+// ==========================================
+// GENERAL SETTINGS
+// ==========================================
+
+const $ = id => document.getElementById(id);
+
+const msg = text => $("status").textContent = text;
+
+const all = (node, tag) =>
+    Array.from(node.getElementsByTagNameNS("*", tag));
+
+const rich = node =>
+    all(node, "t").map(t => t.textContent).join("");
+
+const limit = 24 * 1024 * 1024;
+
+let handle;
+let book;
+let rows = [];
+let matches = [];
+let busy = false;
+let stamp;
+let active = 0;
+
+
+// ==========================================
+// READ THE EXCEL WORKBOOK
+// ==========================================
+
+async function openBook(file) {
+
+    if (!/\.xlsx$/i.test(file.name) || file.size > limit) {
+        throw Error("Choose an unencrypted .xlsx file up to 24 MiB.");
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+
+    const view = new DataView(bytes.buffer);
+
+    const u16 = p => view.getUint16(p, true);
+
+    const u32 = p => view.getUint32(p, true);
+
+    const decode = b => new TextDecoder().decode(b);
+
+    const parts = new Map();
+
+    let end = bytes.length - 22;
+
+    while (end >= 0 && u32(end) !== 0x06054b50) {
+        end--;
+    }
+
+    if (end < 0) {
+        throw Error("Unreadable or encrypted workbook.");
+    }
+
+    let p = u32(end + 16);
+
+    for (let i = 0; i < u16(end + 10); i++) {
+
+        if (u32(p) !== 0x02014b50) {
+            throw Error("Invalid ZIP directory.");
+        }
+
+        const n = u16(p + 28);
+
+        parts.set(
+            decode(bytes.slice(p + 46, p + 46 + n)),
+            p
+        );
+
+        p += 46 + n + u16(p + 30) + u16(p + 32);
+    }
+
+
+    // ======================================
+    // EXTRACT EXCEL XML DATA
+    // ======================================
+
+    async function xml(path) {
+
+        const i = parts.get(path);
+
+        if (i === undefined) {
+            throw Error("Missing workbook part " + path);
+        }
+
+        const h = u32(i + 42);
+
+        const start = h + 30 + u16(h + 26) + u16(h + 28);
+
+        const size = u32(i + 24);
+
+        const method = u16(i + 10);
+
+        if (size > limit || ![0, 8].includes(method)) {
+            throw Error("Workbook part is too large or unsupported.");
+        }
+
+        let stream = new Blob([
+            bytes.slice(start, start + u32(i + 20))
+        ]).stream();
+
+        if (method === 8) {
+            stream = stream.pipeThrough(
+                new DecompressionStream("deflate-raw")
+            );
+        }
+
+        const reader = stream.getReader();
+
+        const data = new Uint8Array(size);
+
+        let pos = 0;
+
+        while (true) {
+
+            const {done, value} = await reader.read();
+
+            if (done) break;
+
+            data.set(value, pos);
+
+            pos += value.length;
+        }
+
+        const text = decode(data);
+
+        if (
+            pos !== size ||
+            /<!DOCTYPE|<!ENTITY/i.test(text)
+        ) {
+            throw Error("Invalid XML.");
+        }
+
+        const doc = new DOMParser().parseFromString(
+            text,
+            "application/xml"
+        );
+
+        if (all(doc, "parsererror").length) {
+            throw Error("Unreadable worksheet.");
+        }
+
+        return doc;
+    }
+
+
+    // ======================================
+    // FIND THE WORKSHEETS
+    // ======================================
+
+    const rels = await xml("xl/_rels/workbook.xml.rels");
+
+    const paths = new Map();
+
+    for (const r of all(rels, "Relationship")) {
+
+        if (!r.getAttribute("Type")?.endsWith("/worksheet")) {
+            continue;
+        }
+
+        const t = r.getAttribute("Target");
+
+        paths.set(
+            r.getAttribute("Id"),
+            t.startsWith("/") ? t.slice(1) : "xl/" + t
+        );
+    }
+
+    const sheets = all(
+        await xml("xl/workbook.xml"),
+        "sheet"
+    ).map(s => ({
+
+        name: s.getAttribute("name"),
+
+        path: paths.get(s.getAttribute("r:id"))
+
+    })).filter(s => s.path);
+
+    if (!sheets.length) {
+        throw Error("No readable worksheets.");
+    }
+
+
+    // ======================================
+    // READ SHARED TEXT VALUES
+    // ======================================
+
+    const strings = parts.has("xl/sharedStrings.xml")
+        ? all(
+            await xml("xl/sharedStrings.xml"),
+            "si"
+          ).map(rich)
+        : [];
+
+
+    // ======================================
+    // EXTRACT RAW CELL VALUES
+    // ======================================
+
+    async function read(index) {
+
+        const doc = await xml(sheets[index].path);
+
+        let chars = 0;
+
+        return all(doc, "row").map(r => {
+
+            const row = {
+                row: Number(r.getAttribute("r"))
+            };
+
+            for (const c of all(r, "c")) {
+
+                const col = c.getAttribute("r")
+                    ?.match(/^[A-Z]{1,3}/)?.[0];
+
+                if (!col) continue;
+
+                const type = c.getAttribute("t");
+
+                let v = all(c, "v")[0]?.textContent ?? "";
+
+                if (type === "s" && v !== "") {
+                    v = strings[Number(v)] ?? "";
+                }
+
+                if (type === "inlineStr") {
+                    v = rich(c);
+                }
+
+                if (type === "b") {
+                    v = v === "1" ? "TRUE" : "FALSE";
+                }
+
+                chars += v.length;
+
+                if (chars > limit) {
+                    throw Error("Too much text in this sheet.");
+                }
+
+                if (v !== "") {
+                    row[col] = v;
+                }
+            }
+
+            return row;
+
+        }).filter(r => Object.keys(r).length > 1);
+    }
+
+    return {sheets, read};
+}
+
+
+// ==========================================
+// DISPLAY AND FILTER THE DATA
+// ==========================================
+
+function render() {
+
+    const q = $("search").value.trim().toLowerCase();
+
+    matches = rows.filter(r =>
+
+        !q || Object.values(r).some(v =>
+
+            String(v).toLowerCase().includes(q)
+
+        )
+
+    );
+
+    const cols = [
+        ...new Set(rows.flatMap(Object.keys))
+    ].filter(k => k !== "row");
+
+    cols.sort((a, b) =>
+        a.length - b.length || a.localeCompare(b)
+    );
+
+    const shown = ["row", ...cols.slice(0, 100)];
+
+    const table = $("grid");
+
+    table.replaceChildren();
+
+    function add(values) {
+
+        const tr = table.insertRow();
+
+        for (const v of values) {
+            tr.insertCell().textContent = v;
+        }
+    }
+
+    add(shown);
+
+    for (const r of matches.slice(0, 200)) {
+        add(shown.map(k => r[k] ?? ""));
+    }
+
+    $("count").textContent = matches.length +
+        " matching rows. Preview shows up to 200 rows and 100 columns. JSON includes all matches.";
+
+    $("json").disabled = !matches.length;
+}
+
+
+// ==========================================
+// ERROR HANDLING
+// ==========================================
+
+async function run(fn) {
+
+    if (busy) return;
+
+    busy = true;
+
+    $("sheet").disabled = true;
+
+    $("pick").disabled = true;
+
+    try {
+
+        await fn();
+
+    } catch (e) {
+
+        if (e.name !== "AbortError") {
+
+            msg(
+                e.message +
+                (book ? " Previous data remains visible." : "")
+            );
+        }
+
+    } finally {
+
+        busy = false;
+
+        $("sheet").disabled = false;
+
+        $("pick").disabled = false;
+    }
+}
+
+
+// ==========================================
+// LOAD OR REFRESH THE WORKBOOK
+// ==========================================
+
+async function load(file, h, refresh = false) {
+
+    const next = await openBook(file);
+
+    const old = refresh &&
+        book?.sheets[$("sheet").value]?.name;
+
+    const index = Math.max(
+        0,
+        next.sheets.findIndex(s => s.name === old)
+    );
+
+    const data = await next.read(index);
+
+    book = next;
+
+    rows = data;
+
+    handle = h;
+
+    stamp = file.lastModified;
+
+    $("sheet").replaceChildren(
+
+        ...book.sheets.map(
+            (s, i) => new Option(s.name, i)
+        )
+
+    );
+
+    active = index;
+
+    $("sheet").value = String(index);
+
+    if (!refresh) {
+        $("search").value = "";
+    }
+
+    $("refresh").hidden = !handle;
+
+    $("remember").hidden = !handle;
+
+    $("refresh").textContent = "Refresh";
+
+    msg(
+        file.name +
+        " · Loaded " +
+        new Date().toLocaleTimeString() +
+        (handle
+            ? " · Checking every 30 seconds while visible"
+            : " · Snapshot")
+    );
+
+    render();
+}
+
+
+// ==========================================
+// SELECT THE EXCEL FILE
+// ==========================================
+
+$("pick").onclick = () => run(async () => {
+
+    if (!window.showOpenFilePicker) {
+        return $("file").click();
+    }
+
+    try {
+
+        const [h] = await window.showOpenFilePicker();
+
+        await load(await h.getFile(), h);
+
+    } catch (e) {
+
+        if (e.name === "SecurityError") {
+            $("file").click();
+        } else {
+            throw e;
+        }
+    }
+});
+
+
+// Standard file selection fallback
+
+$("file").onchange = e => run(async () => {
+
+    const f = e.target.files[0];
+
+    e.target.value = "";
+
+    if (f) {
+        await load(f, null);
+    }
+});
+
+
+// ==========================================
+// SWITCH WORKSHEETS
+// ==========================================
+
+$("sheet").onchange = () => run(async () => {
+
+    const index = Number($("sheet").value);
+
+    $("sheet").value = String(active);
+
+    rows = await book.read(index);
+
+    active = index;
+
+    $("sheet").value = String(index);
+
+    $("search").value = "";
+
+    render();
+});
+
+
+// ==========================================
+// SEARCH THE DATA
+// ==========================================
+
+$("search").oninput = render;
+
+
+// ==========================================
+// EXPORT RAW DATA AS JSON
+// ==========================================
+
+$("json").onclick = () => {
+
+    const a = document.createElement("a");
+
+    a.href = URL.createObjectURL(
+
+        new Blob(
+            [JSON.stringify(matches, null, 2)],
+            {type: "application/json"}
+        )
+
+    );
+
+    a.download = "worksheet.json";
+
+    a.click();
+
+    setTimeout(
+        () => URL.revokeObjectURL(a.href),
+        30000
+    );
+};
+
+
+// ==========================================
+// REMEMBER THE EXCEL FILE
+// ==========================================
+
+// Store the file reference in the browser.
+
+function saved(action, h) {
+
+    return new Promise((resolve, reject) => {
+
+        const req = indexedDB.open("SyncedWorkbook", 1);
+
+        req.onupgradeneeded = () =>
+            req.result.createObjectStore("files");
+
+        req.onerror = () => reject(req.error);
+
+        req.onsuccess = () => {
+
+            const db = req.result;
+
+            const tx = db.transaction(
+                "files",
+                "readwrite"
+            );
+
+            const store = tx.objectStore("files");
+
+            const key = location.pathname;
+
+            try {
+
+                const op = action === "put"
+                    ? store.put(h, key)
+                    : store[action](key);
+
+                tx.oncomplete = () => resolve(op.result);
+
+                tx.onabort = () => reject(
+                    tx.error || Error("Storage unavailable.")
+                );
+
+            } catch (e) {
+
+                reject(e);
+            }
+
+            db.close();
+        };
+    });
+}
+
+
+// Remember button
+
+$("remember").onclick = () => run(async () => {
+
+    await saved("put", handle);
+
+    $("forget").hidden = false;
+
+    msg(
+        "File remembered in this browser. " +
+        "Permission may be requested again."
+    );
+});
+
+
+// Forget button
+
+$("forget").onclick = () => run(async () => {
+
+    await saved("delete");
+
+    $("forget").hidden = true;
+
+    msg(
+        "Saved reference removed. " +
+        "Reload the page to clear the current view."
+    );
+});
+
+
+// ==========================================
+// MANUAL REFRESH
+// ==========================================
+
+$("refresh").onclick = () => run(async () => {
+
+    if (
+        await handle.requestPermission({
+            mode: "read"
+        }) !== "granted"
+    ) {
+        throw Error("Choose the file again to grant access.");
+    }
+
+    await load(await handle.getFile(), handle, true);
+});
+
+
+// ==========================================
+// AUTOMATIC REFRESH EVERY 30 SECONDS
+// ==========================================
+
+setInterval(() => {
+
+    if (!handle || !book || document.hidden) {
+        return;
+    }
+
+    run(async () => {
+
+        const file = await handle.getFile();
+
+        if (file.lastModified !== stamp) {
+
+            await load(file, handle, true);
+        }
+    });
+
+}, 30000);
+
+
+// ==========================================
+// AUTOMATICALLY REOPEN REMEMBERED WORKBOOK
+// ==========================================
+
+run(async () => {
+
+    try {
+
+        handle = await saved("get");
+
+    } catch {
+
+        return;
+    }
+
+    if (!handle) return;
+
+    $("forget").hidden = false;
+
+    $("refresh").hidden = false;
+
+    $("refresh").textContent = "Reconnect";
+
+    msg("Click Reconnect to open the remembered workbook.");
+
+    if (
+        await handle.queryPermission({
+            mode: "read"
+        }) === "granted"
+    ) {
+
+        await load(await handle.getFile(), handle);
+    }
+});
+
+</script>
+
+</body>
+</html>
