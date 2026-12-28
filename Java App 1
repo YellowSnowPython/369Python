@@ -1,12 +1,12 @@
-mm 
+
 #!/usr/bin/env node
 'use strict';
 /*
- * MONTHLY REVIEW STUDIO | 2.4
+ * MONTHLY REVIEW STUDIO | 2.5
  * Standalone local application. Requires Node.js 24 LTS (built-in node:sqlite).
- * Run: node MonthlyReviewStudio-v2.4.js
- * Regression test: node MonthlyReviewStudio-v2.4.js --self-test
- * Optional synthetic 1m-row stress test: node MonthlyReviewStudio-v2.4.js --benchmark-million
+ * Run: node MonthlyReviewStudio-v2.5.js
+ * Regression test: node MonthlyReviewStudio-v2.5.js --self-test
+ * Optional synthetic 1m-row stress test: node MonthlyReviewStudio-v2.5.js --benchmark-million
  * No npm packages, no Python, no Excel installation.
  * All processing runs locally. Windows, Linux, macOS. Browser: Edge/Chrome.
  */
@@ -17,7 +17,7 @@ const { Readable } = require('node:stream'), { pipeline } = require('node:stream
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
 const SOURCES = ['Tradition','BGC GFI','DWEB','TP ICAP'];
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 const MAX_FILES_PER_RUN = 5000;
 const ROW_OPS = new Set(['formula','copy','date','time','joiner']);
 const JOIN_FORMATS = ['text','trim','upper','lower','number','date-us','date-iso','time'];
@@ -492,7 +492,8 @@ function isInside(parent,child){const r=path.relative(parent,child);return !!r&&
 async function folderInputs(folder,pattern,recursive,workspace){
   if(typeof folder!=='string'||!path.isAbsolute(folder))fail('Choose an absolute input folder');
   const root=await fsp.realpath(folder),st=await fsp.stat(root);if(!st.isDirectory())fail('Not a folder: '+folder);
-  const skip=workspace&&isInside(root,path.resolve(workspace))?path.resolve(workspace):'';
+  const resolvedWorkspace=workspace?path.resolve(workspace):'';if(resolvedWorkspace&&(process.platform==='win32'?root.toLowerCase()===resolvedWorkspace.toLowerCase():root===resolvedWorkspace))fail('Choose a review workspace separate from the selected input folder to avoid re-ingesting generated files');
+  const skip=resolvedWorkspace&&isInside(root,resolvedWorkspace)?resolvedWorkspace:'';
   const todo=[root],files=[];
   while(todo.length){
     const dir=todo.pop(),entries=await fsp.opendir(dir);
@@ -688,7 +689,49 @@ async function testFormula(raw,source,q){
   const f=compileRowProcess(q,headers);return {headers:[...headers,q.output||'Result'],preview:rows.map(a=>[...Array.from({length:headers.length},(_,i)=>a[i]??''),f(a,r.date1904)]),records:rows.length,warnings};
 }
 /* Local server and worker orchestration. The server never accepts external connections. */
-const preferenceFile=path.join(HOME,'Settings','preferences.json'),profileDir=path.join(HOME,'Profiles'),jobsFile=path.join(HOME,'Settings','jobs.json');
+const preferenceFile=path.join(HOME,'Settings','preferences.json'),profileDir=path.join(HOME,'Profiles'),deletedProfileDir=path.join(HOME,'DeletedProfiles'),jobsFile=path.join(HOME,'Settings','jobs.json');
+// Profile operations are restricted to the local profile directory, never input/output files.
+// A deleted profile is moved into a dedicated, recoverable archive.
+function profileName(value){
+  if(typeof value!=='string')fail('Enter a profile name');
+  const n=clean(value);
+  if(!n||n.length>100||safeName(n)!==n||n==='.'||n==='..'||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(n))fail('Use a valid profile name (1–100 characters; no path separators, reserved Windows names, or trailing dots)');
+  return n;
+}
+async function profileNames(){
+  return (await fsp.readdir(profileDir,{withFileTypes:true})).filter(x=>x.isFile()&&x.name.endsWith('.json')).map(x=>x.name.slice(0,-5)).sort((a,b)=>a.localeCompare(b));
+}
+async function findProfile(name,required=true){
+  const n=profileName(name),names=await profileNames();
+  const exact=names.find(x=>x===n);
+  if(exact)return exact;
+  const matches=names.filter(x=>norm(x)===norm(n));if(matches.length>1)fail('Ambiguous profile name; use the exact saved name');
+  if(!matches.length&&required)fail('Profile not found: '+n);return matches[0]||null;
+}
+function profilePath(name){return path.join(profileDir,profileName(name)+'.json');}
+async function readProfile(name){const n=await findProfile(name);return normalizeProfile(await readJSON(profilePath(n),null));}
+async function listDeletedProfiles(){
+  const entries=await fsp.readdir(deletedProfileDir,{withFileTypes:true}),out=[];
+  for(const e of entries){
+    if(!e.isFile()||!e.name.endsWith('.json'))continue;
+    const key=e.name.slice(0,-5),m=/^(\d{13})-[a-f0-9]{16}--(.+)$/.exec(key);if(!m)continue;
+    try{if(profileName(m[2])!==m[2])continue;out.push({key,name:m[2],deletedAt:new Date(Number(m[1])).toISOString()});}catch{}
+  }
+  return out.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt));
+}
+async function deletedProfile(key){
+  if(typeof key!=='string')fail('Invalid deleted profile');
+  const item=(await listDeletedProfiles()).find(x=>x.key===key);if(!item)fail('Deleted profile not found');return item;
+}
+async function exclusiveProfileCopy(from,to){await fsp.copyFile(from,to,fs.constants.COPYFILE_EXCL);}
+async function moveProfile(from,to){
+  // Copy exclusively then unlink. The original stays intact if the destination exists
+  // or the copy fails; undo our copy if removal fails.
+  await exclusiveProfileCopy(from,to);
+  try{await fsp.unlink(from);}catch(e){await fsp.unlink(to).catch(()=>{});throw e;}
+}
+let profileSerial=Promise.resolve();
+function profileTransaction(fn){const result=profileSerial.then(fn);profileSerial=result.catch(()=>{});return result;}
 function validateTheme(t){const out={...defaultTheme};for(const k of ['background','panel','text','muted','accent','border','sidebar','sidebarText'])if(/^#[0-9a-f]{6}$/i.test(t?.[k]))out[k]=t[k];out.fontSize=Math.max(12,Math.min(20,Number(t?.fontSize)||14));if(['system-ui','Segoe UI','Arial','Verdana','Consolas'].includes(t?.font))out.font=t.font;return out;}
 async function sourceInfo(file,maxMiB){const s=await checkFile(file,maxMiB);return {path:file,name:path.basename(file),size:s.size,mtime:s.mtime.toISOString(),folder:path.dirname(file)};}
 async function listFolder(folder){
@@ -709,10 +752,13 @@ async function latest(folder,maxMiB){
 }
 function openBrowser(url){if(process.env.MRS_NO_BROWSER==='1')return;const cmd=process.platform==='win32'?'rundll32':process.platform==='darwin'?'open':'xdg-open',args=process.platform==='win32'?['url.dll,FileProtocolHandler',url]:[url];const c=spawn(cmd,args,{detached:true,stdio:'ignore',windowsHide:true});c.on('error',()=>{});c.unref();}
 async function main(){
-  await fsp.mkdir(profileDir,{recursive:true});
-  await fsp.writeFile(path.join(profileDir,'Smoking High Grade.json'),JSON.stringify(defaults(),null,2),{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e;});
+  const newProfileDir=await fsp.mkdir(profileDir,{recursive:true});
+  await fsp.mkdir(deletedProfileDir,{recursive:true});
+  // Seed only a genuinely new installation. Deleting or renaming the preset must
+  // not silently recreate it on restart. The built-in preset is always available.
+  if(newProfileDir)await fsp.writeFile(path.join(profileDir,'Smoking High Grade.json'),JSON.stringify(defaults(),null,2),{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e;});
   let prefs=await readJSON(preferenceFile,{theme:defaultTheme,sourceFolders:{},profile:defaults()});
-  prefs.theme=validateTheme(prefs.theme);prefs.sourceFolders=defaultSourceFolders(prefs.sourceFolders);prefs.profile=normalizeProfile(prefs.profile||defaults());
+  prefs.theme=validateTheme(prefs.theme);prefs.sourceFolders=defaultSourceFolders(prefs.sourceFolders);prefs.profile=normalizeProfile(prefs.profile||defaults());prefs.activeProfileName=typeof prefs.activeProfileName==='string'?await findProfile(prefs.activeProfileName,false).catch(()=>null):null;
   let jobs=await readJSON(jobsFile,[]);
   if(!Array.isArray(jobs))jobs=[];for(const j of jobs)if(j.status==='running'){j.status='interrupted';j.error='Application stopped before job completed';j.finished=now();}
   let active=null,serial=Promise.resolve();const token=crypto.randomBytes(32).toString('hex');
@@ -747,16 +793,50 @@ async function main(){
       const route=url.pathname;
       if(route==='/api/state'&&req.method==='GET')return json({version:VERSION,preferences:prefs,defaults:defaults(),genericDefaults:genericDefaults(),maxSources:MAX_SOURCES,maxFiles:MAX_FILES_PER_RUN,themes,downloads:DOWNLOADS,jobs:jobs.map(publicJob)});
       if(route==='/api/jobs'&&req.method==='GET')return json(jobs.map(publicJob));
-      if(route==='/api/preferences'&&req.method==='POST'){prefs={theme:validateTheme(b.theme||prefs.theme),sourceFolders:plain(b.sourceFolders)?defaultSourceFolders(b.sourceFolders):prefs.sourceFolders,profile:b.profile?normalizeProfile(b.profile):prefs.profile};await atomicJSON(preferenceFile,prefs);return json(prefs);}
+      if(route==='/api/preferences'&&req.method==='POST'){prefs={theme:validateTheme(b.theme||prefs.theme),sourceFolders:plain(b.sourceFolders)?defaultSourceFolders(b.sourceFolders):prefs.sourceFolders,profile:b.profile?normalizeProfile(b.profile):prefs.profile,activeProfileName:b.activeProfileName===undefined?prefs.activeProfileName:b.activeProfileName===null?null:await findProfile(b.activeProfileName,false)};await atomicJSON(preferenceFile,prefs);return json(prefs);}
       if(route==='/api/browse'&&req.method==='POST')return json(await listFolder(b.folder||DOWNLOADS));
       if(route==='/api/folder/scan'&&req.method==='POST'){const files=await folderInputs(b.folder,typeof b.pattern==='string'?b.pattern.slice(0,1000):'*',b.recursive===true,typeof b.workspace==='string'?b.workspace:'');return json({count:files.length,files:files.slice(0,100).map(x=>x.ref),truncated:files.length>100});}
       if(route==='/api/latest'&&req.method==='POST')return json(await latest(b.folder||DOWNLOADS,int(b.maxMiB||500,1,65536,'File limit')));
       if(route==='/api/file'&&req.method==='POST')return json(await sourceInfo(b.file,int(b.maxMiB||500,1,65536,'File limit')));
       if(route==='/api/run'&&req.method==='POST')return json(await startJob(b));
       if(route==='/api/cancel'&&req.method==='POST'){if(!active||active.job.id!==b.id)fail('Job is not running');const {worker,job}=active;job.cancelling=true;await worker.terminate();await finish(job,'cancelled',undefined,'Cancelled by user');return json(publicJob(job));}
-      if(route==='/api/profiles'&&req.method==='GET'){const names=(await fsp.readdir(profileDir)).filter(n=>n.endsWith('.json'));return json(names.map(n=>n.slice(0,-5)).sort());}
-      if(route==='/api/profile/save'&&req.method==='POST'){const p=normalizeProfile(b.profile),name=safeName(b.name||p.name);const file=path.join(profileDir,name+'.json');if(!b.replace){try{await fsp.access(file);fail('Profile already exists; choose replace or another name');}catch(e){if(e.code!=='ENOENT')throw e;}}await atomicJSON(file,p);return json({name});}
-      if(route==='/api/profile/load'&&req.method==='POST'){if(typeof b.name!=='string'||safeName(b.name)!==b.name)fail('Invalid profile name');return json(normalizeProfile(await readJSON(path.join(profileDir,b.name+'.json'),null)));}
+      if(route==='/api/profiles'&&req.method==='GET')return json(await profileNames());
+      if(route==='/api/profiles/deleted'&&req.method==='GET')return json(await listDeletedProfiles());
+      if(route==='/api/profile/save'&&req.method==='POST')return json(await profileTransaction(async()=>{
+        const p=normalizeProfile(b.profile),requested=profileName(b.name??p.name),existing=await findProfile(requested,false),name=existing||requested;
+        if(existing&&b.replace!==true)fail('Profile already exists; choose replace or another name');
+        if(existing)await atomicJSON(profilePath(name),p);else await fsp.writeFile(profilePath(name),JSON.stringify(p,null,2),{flag:'wx',mode:0o600});
+        return {name};
+      }));
+      if(route==='/api/profile/load'&&req.method==='POST')return json(await readProfile(b.name));
+      if(route==='/api/profile/rename'&&req.method==='POST')return json(await profileTransaction(async()=>{
+        const from=await findProfile(b.name),to=profileName(b.newName);if(from===to)return {name:from};
+        const existing=await findProfile(to,false);
+        if(existing){
+          if(existing===from)fail('For a case-only rename, first rename to a different name, then rename back');
+          fail('Profile already exists: '+existing);
+        }
+        await moveProfile(profilePath(from),profilePath(to));
+        if(prefs.activeProfileName===from){prefs.activeProfileName=to;await atomicJSON(preferenceFile,prefs);}
+        return {name:to};
+      }));
+      if(route==='/api/profile/duplicate'&&req.method==='POST')return json(await profileTransaction(async()=>{
+        const from=await findProfile(b.name),to=profileName(b.newName);
+        if(await findProfile(to,false))fail('Profile already exists: '+to);
+        await exclusiveProfileCopy(profilePath(from),profilePath(to));return {name:to};
+      }));
+      if(route==='/api/profile/delete'&&req.method==='POST')return json(await profileTransaction(async()=>{
+        const name=await findProfile(b.name);if(b.confirm!==true)fail('Confirm profile deletion first');
+        const key=Date.now()+'-'+crypto.randomBytes(8).toString('hex')+'--'+name;
+        await moveProfile(profilePath(name),path.join(deletedProfileDir,key+'.json'));
+        if(prefs.activeProfileName===name){prefs.activeProfileName=null;await atomicJSON(preferenceFile,prefs);}
+        return {name,key};
+      }));
+      if(route==='/api/profile/restore'&&req.method==='POST')return json(await profileTransaction(async()=>{
+        const item=await deletedProfile(b.key),name=profileName(b.newName??item.name);
+        if(await findProfile(name,false))fail('Profile already exists; choose a different name to restore');
+        await moveProfile(path.join(deletedProfileDir,item.key+'.json'),profilePath(name));return {name};
+      }));
       if(route==='/api/profile/validate'&&req.method==='POST')return json(normalizeProfile(b.profile));
       if(route==='/api/download'&&req.method==='POST'){
         const j=jobs.find(x=>x.id===b.job),out=j?.result?.outputs?.find(x=>x.name===b.name);if(!out||!j.folder||!path.resolve(out.path).startsWith(path.resolve(j.folder)+path.sep))fail('Output not found');const st=await fsp.stat(out.path);
@@ -790,7 +870,7 @@ main{min-width:0;padding:28px clamp(16px,3vw,40px) 45px;max-width:1600px;width:1
 'use strict';
 const TOKEN='__TOKEN__';
 const views=[['sources','Overview & sources','Load transaction files and configure the reporting period.','▤'],['prepare','Data preparation','Filter records, align headers and inspect source data.','≡'],['columns','Columns & sorting','Choose, rename, remove, reorder and sort output columns.','↕'],['process','Process builder','Build an ordered sequence of reusable static calculations.','↳'],['layout','Workbook layout','Control worksheet rows, column ranges and destination placements.','▦'],['profiles','Review profiles','Save and reuse complete review methodologies.','◇'],['jobs','Jobs & results','Monitor background processing, inspect results and export files.','◴'],['appearance','Settings & appearance','Personalize the dashboard and save local preferences.','⚙']];
-let state,P,T,folders,jobs=[],knownHeaders={},activeView='sources',selectedResult=null,previewSourceName='',browseState=null,browseFor='',browseMode='file',pending=null,polling=false,dirty=false,bulkPaths=new Set(),columnQuery='',catalogPage=0,customPage=0;
+let state,P,T,folders,jobs=[],knownHeaders={},activeView='sources',selectedResult=null,previewSourceName='',browseState=null,browseFor='',browseMode='file',pending=null,polling=false,dirty=false,bulkPaths=new Set(),columnQuery='',catalogPage=0,customPage=0,activeProfileName=null;
 const $=id=>document.getElementById(id);
 function el(tag,attrs={},children=[]){const x=document.createElement(tag);for(const [k,v] of Object.entries(attrs)){if(v===undefined||v===null)continue;if(k==='class')x.className=v;else if(k==='text')x.textContent=v;else if(k.startsWith('on'))x.addEventListener(k.slice(2),v);else if(k==='checked'||k==='disabled'||k==='hidden')x[k]=!!v;else x.setAttribute(k,v);}for(const c of [].concat(children||[])){if(c!==null&&c!==undefined)x.append(c instanceof Node?c:document.createTextNode(String(c)));}return x;}
 function btn(text,click,cls='',disabled=false){return el('button',{text,class:cls,onclick:click,disabled});}
@@ -804,7 +884,7 @@ function clearNotice(){$('notice').hidden=true;}
 async function api(url,b,method=b===undefined?'GET':'POST'){const r=await fetch(url,{method,headers:{'X-MRS-Token':TOKEN,'Content-Type':'application/json'},...(b!==undefined?{body:JSON.stringify(b)}:{})});const data=await r.json();if(!r.ok)throw new Error(data.error||'Request failed');return data;}
 const guarded=f=>async(...args)=>{try{await f(...args);}catch(e){notify(e.message,true);}};
 function applyTheme(){for(const [k,v] of Object.entries(T))document.documentElement.style.setProperty('--'+k,k==='fontSize'?v+'px':v);const n=parseInt(T.accent.slice(1),16),rgb=[(n>>16)&255,(n>>8)&255,n&255];const L=rgb.map(c=>{c/=255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;});const lum=.2126*L[0]+.7152*L[1]+.0722*L[2];document.documentElement.style.setProperty('--accentText',lum>.179?'#000000':'#ffffff');}
-async function saveSettings(silent=false){const p=await api('/api/preferences',{theme:T,sourceFolders:folders,profile:P});P=p.profile;T=p.theme;folders=p.sourceFolders;dirty=false;if(!silent)notify('Local preferences and active review settings saved.');}
+async function saveSettings(silent=false){const p=await api('/api/preferences',{theme:T,sourceFolders:folders,profile:P,activeProfileName});P=p.profile;T=p.theme;folders=p.sourceFolders;activeProfileName=p.activeProfileName;dirty=false;if(!silent)notify('Local preferences and active review settings saved.');}
 function chooseView(v){activeView=v;clearNotice();$('nav').replaceChildren(...views.map(x=>btn(x[3]+'   '+x[1],()=>chooseView(x[0]),x[0]===v?'active':'')));const found=views.find(x=>x[0]===v);$('pageTitle').textContent=found[1];$('pageDesc').textContent=found[2];render();}
 function render(){syncPreviewSource();const c=$('content');c.replaceChildren();if(activeView==='sources')renderSources(c);else if(activeView==='prepare')renderPrepare(c);else if(activeView==='columns')renderColumns(c);else if(activeView==='process')renderProcess(c);else if(activeView==='layout')renderLayout(c);else if(activeView==='profiles')renderProfiles(c);else if(activeView==='jobs')renderJobs(c);else renderAppearance(c);}
 function sourceNames(){return P?.sourceOrder||Object.keys(P?.sources||{});}
@@ -820,7 +900,7 @@ function filenameDatasetName(info){let base=String(info.name).replace(/\.(csv|ts
 function renameDataset(oldName,newName){const n=ensureAvailableName(newName,oldName);if(n===oldName)return;const x=P.sources[oldName];if(!x)throw new Error('Dataset not found');const order=sourceNames().map(v=>v===oldName?n:v);delete P.sources[oldName];P.sources[n]=x;P.sourceOrder=order;if(folders[oldName])folders[n]=folders[oldName];if(previewSourceName===oldName)previewSourceName=n;delete knownHeaders[oldName];dirty=true;render();}
 function moveDataset(n,d){const order=[...sourceNames()],i=order.indexOf(n),j=i+d;if(i<0||j<0||j>=order.length)return;[order[i],order[j]]=[order[j],order[i]];P.sourceOrder=order;dirty=true;render();}
 function removeDataset(n){if(!confirm('Remove '+n+' from this review profile? Its original file will not be deleted.'))return;P.sourceOrder=sourceNames().filter(x=>x!==n);delete P.sources[n];delete knownHeaders[n];dirty=true;render();}
-function switchPreset(preset){if(!confirm('Replace active review settings? Saved profiles and files will not be deleted.'))return;P=structuredClone(preset);for(const n of sourceNames())if(folders[n])P.sources[n].folder=folders[n];knownHeaders={};previewSourceName='';dirty=true;chooseView('sources');}
+function switchPreset(preset){if(!confirm('Replace active review settings? Saved profiles and files will not be deleted.'))return;P=structuredClone(preset);activeProfileName=null;for(const n of sourceNames())if(folders[n])P.sources[n].folder=folders[n];knownHeaders={};previewSourceName='';dirty=true;chooseView('sources');}
 function fmtSize(x){return x==null?'':(x/1024/1024).toFixed(1)+' MiB';}
 function metric(label,value){return box('metric',[el('div',{class:'stat',text:value}),el('span',{text:label})]);}
 function renderSources(c){
@@ -883,19 +963,4 @@ function renderColumns(c){
     const filtered=fields.filter(x=>fieldKey(x).includes(fieldKey(columnQuery))),maxPage=Math.max(0,Math.ceil(filtered.length/15)-1);catalogPage=Math.min(catalogPage,maxPage);
     const shown=filtered.slice(catalogPage*15,(catalogPage+1)*15);
     const rows=shown.map(field=>{const hidden=l.excludedColumns.some(x=>fieldKey(x)===fieldKey(field)),rule=l.sortRules.findIndex(x=>fieldKey(x.field)===fieldKey(field));
-      return box('process',[box('split',[el('strong',{text:field}),el('span',{class:'status',text:hidden?'Excluded':rule>=0?'Sort '+(rule+1)+' · '+l.sortRules[rule].direction.toUpperCase():'Available'})]),box('inline',[btn('↑ Ascending',()=>addSortRule(field,'asc')),btn('↓ Descending',()=>addSortRule(field,'desc')),btn(hidden?'Restore column':'Exclude column',()=>toggleExcluded(field),hidden?'':'danger'),btn('Rename heading',()=>addHeaderOverride(field)),btn('Add to custom list',()=>addCustomColumn(field),'',l.columnMode!=='custom')])]);
-    });
-    catalog.replaceChildren(...rows,box('inline',[btn('Previous',()=>{catalogPage--;drawCatalog();},'',catalogPage===0),el('span',{class:'sub',text:(filtered.length?catalogPage*15+1:0)+'–'+Math.min(filtered.length,(catalogPage+1)*15)+' of '+filtered.length+' columns'}),btn('Next',()=>{catalogPage++;drawCatalog();},'',catalogPage>=maxPage)]));
-  }
-  query.addEventListener('input',()=>{columnQuery=query.value;catalogPage=0;drawCatalog();});drawCatalog();
-  const catalogPanel=panel('Available columns',[box('inline',[btn('Inspect selected source headers',()=>start('schema'),'primary',!hasFiles||!!running()),btn('Add calculated column',()=>{P.processes.push({type:'formula',output:'New Column',expression:''});dirty=true;chooseView('process');}),btn('Add joiner column',addJoiner)]),el('p',{class:'help',text:schema?'Inspected '+schema.result.scannedSources+' dataset(s). Includes retained and calculated fields.':'Inspect selected source headers to discover every aligned field. Until then, this list uses available previews and configured calculated fields; you can still type column names manually.'}),query,catalog]);
-  const sortRows=l.sortRules.map((r,i)=>box('process',[box('split',[el('strong',{text:'Sort priority '+(i+1)}),box('inline move',[btn('↑',()=>moveEntry(l.sortRules,i,-1),'',i===0),btn('↓',()=>moveEntry(l.sortRules,i,1),'',i===l.sortRules.length-1),btn('Remove',()=>removeEntry(l.sortRules,i),'danger')])]),box('grid three',[fld('Column name',r.field,v=>r.field=v),fld('Direction',r.direction,v=>r.direction=v,{choices:[{value:'asc',label:'Ascending (A–Z / low–high)'},{value:'desc',label:'Descending (Z–A / high–low)'}]}),fld('Value type',r.type,v=>{r.type=v;render();},{choices:[{value:'text',label:'Text'},{value:'number',label:'Number'},{value:'date',label:'Date / timestamp'},{value:'time',label:'Time of day'}]}),fld('Blank values',r.blanks,v=>r.blanks=v,{choices:[{value:'last',label:'Last'},{value:'first',label:'First'}]})]),r.type==='text'?chk('Case-sensitive text sorting',r.caseSensitive,v=>r.caseSensitive=v):null]));
-  c.append(panel('Multi-column final sorting',[el('p',{class:'help',text:'Rows are sorted across the complete prepared data set, in priority order. Ties retain source and original row order. Verify the value type for each key; quick actions suggest a type based on its field name. Number/date/time keys must contain valid values or blanks. Sorting does not change chronological life-cycle calculations or modify the preserved Data sheet.'}),...sortRows,box('inline',[btn('Add sort rule',()=>addSortRule(),'primary',l.sortRules.length>=20),btn('Clear sorting',()=>{l.sortRules=[];dirty=true;render();},'',!sortRows.length)])]));
-  c.append(catalogPanel);
-  const modeSelect=fld('Output column mode',l.columnMode,v=>setColumnMode(v,fields),{choices:[{value:'fixed',label:'Fixed positions — preserve workbook addresses'},{value:'compact',label:'Compact — delete gaps and shift columns left'},{value:'custom',label:'Custom — choose and reorder exact columns'}]});
-  const excluded=fld('Excluded columns (one field per line)',l.excludedColumns.join('\n'),v=>{l.excludedColumns=[...new Map(v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>[fieldKey(x),x])).values()];},{area:true});
-  c.append(panel('Delete or hide output columns',[modeSelect,el('p',{class:'help',text:'Excluded columns are removed from the Monthly Review and review CSV. Fixed mode preserves their original positions as blanks; Compact and Custom modes close gaps. All source values and calculation inputs remain preserved. To remove a field from later calculations, use Remove in Process builder.'}),excluded,box('inline',[btn('Clear exclusions',()=>{l.excludedColumns=[];dirty=true;render();},'',!l.excludedColumns.length),btn('Delete and compact columns',()=>setColumnMode('compact',fields),'primary',l.columnMode!=='fixed')])]));
-  if(l.columnMode==='custom'){
-    const max=Math.max(0,Math.ceil(l.customColumns.length/100)-1);customPage=Math.max(0,Math.min(customPage,max));const list=l.customColumns.slice(customPage*100,(customPage+1)*100);
-    const choose=el('select',{'aria-label':'Select known column'},[el('option',{value:'',text:'Choose known column…'}),...fields.slice(0,500).map(x=>el('option',{value:x,text:x}))]);
-    c.append(panel('Custom output column order',[el('p',{class:'help',text:'Only the listed fields are exported, in this exact order, starting at the workbook’s destination start column. Positional mappings and calculated-column addresses are ignored in Custom mode. Global exclusions still apply.'}),box('inline',[choose,btn('Add selected',()=>{if(choose.value)addCustomColumn(choose.value);}),btn('Add manual column',()=>addCustomColumn(''),'primary'),btn('Use all known columns',()=>{if(confirm('Replace custom column list with all currently known fields?')){l.customColumns=fields.map(field=>({field,label:''}));customPage=0;dirty=true;render();}}),...(schema?.result.outputColumns?.length?[btn('Use inspected workbook order',()=>{if(confirm('Replace custom column list with the last inspected workbook order?')){l.customColumns=schema.result.outputColumns.map(x=>({field:x.field,label:x.label===x.field?'':x.label}));customPage=0;dirty=true;render();}})]:[])]),...list.map((m,j)=>{const i=customPage*100+j;return box('process',[box('split',[el('strong',{text:'Output position '+(i+1)}),box('inline move',[btn('↑',()=>moveEntry(l.customColumns,i,-1),'',i===0),btn('↓',()=>moveEntry(l.customColumns,i,1),'',i===l.customColumns.length-1),btn('Delete',()=>removeEntry(l.cus
+      return box('process',[box('split',[el('strong',{text:field}),el('span',{class:'status',text:hidden?'Excluded':rule>=0?'Sort '+(rule+1)+' · '+l.sortRules[rule].direction.toUpperCase():'Available'})]),box('inline',[btn('↑ Ascending',()=>addSortRule(field,'asc')),btn('↓ Descending',()=>addSortRule(field,'desc')),btn(hidden?'Restore column':'Exclude column',()=>toggleExcluded(field),hidden?'':'danger'),btn('Rename heading',()=>addHeaderOverrid
