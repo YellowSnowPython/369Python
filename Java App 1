@@ -964,3 +964,305 @@ function renderColumns(c){
     const shown=filtered.slice(catalogPage*15,(catalogPage+1)*15);
     const rows=shown.map(field=>{const hidden=l.excludedColumns.some(x=>fieldKey(x)===fieldKey(field)),rule=l.sortRules.findIndex(x=>fieldKey(x.field)===fieldKey(field));
       return box('process',[box('split',[el('strong',{text:field}),el('span',{class:'status',text:hidden?'Excluded':rule>=0?'Sort '+(rule+1)+' · '+l.sortRules[rule].direction.toUpperCase():'Available'})]),box('inline',[btn('↑ Ascending',()=>addSortRule(field,'asc')),btn('↓ Descending',()=>addSortRule(field,'desc')),btn(hidden?'Restore column':'Exclude column',()=>toggleExcluded(field),hidden?'':'danger'),btn('Rename heading',()=>addHeaderOverrid
+
+
+      return box('process',[box('split',[el('strong',{text:field}),el('span',{class:'status',text:hidden?'Excluded':rule>=0?'Sort '+(rule+1)+' · '+l.sortRules[rule].direction.toUpperCase():'Available'})]),box('inline',[btn('↑ Ascending',()=>addSortRule(field,'asc')),btn('↓ Descending',()=>addSortRule(field,'desc')),btn(hidden?'Restore column':'Exclude column',()=>toggleExcluded(field),hidden?'':'danger'),btn('Rename heading',()=>addHeaderOverride(field)),btn('Add to custom list',()=>addCustomColumn(field),'',l.columnMode!=='custom')])]);
+    });
+    catalog.replaceChildren(...rows,box('inline',[btn('Previous',()=>{catalogPage--;drawCatalog();},'',catalogPage===0),el('span',{class:'sub',text:(filtered.length?catalogPage*15+1:0)+'–'+Math.min(filtered.length,(catalogPage+1)*15)+' of '+filtered.length+' columns'}),btn('Next',()=>{catalogPage++;drawCatalog();},'',catalogPage>=maxPage)]));
+  }
+  query.addEventListener('input',()=>{columnQuery=query.value;catalogPage=0;drawCatalog();});drawCatalog();
+  const catalogPanel=panel('Available columns',[box('inline',[btn('Inspect selected source headers',()=>start('schema'),'primary',!hasFiles||!!running()),btn('Add calculated column',()=>{P.processes.push({type:'formula',output:'New Column',expression:''});dirty=true;chooseView('process');}),btn('Add joiner column',addJoiner)]),el('p',{class:'help',text:schema?'Inspected '+schema.result.scannedSources+' dataset(s). Includes retained and calculated fields.':'Inspect selected source headers to discover every aligned field. Until then, this list uses available previews and configured calculated fields; you can still type column names manually.'}),query,catalog]);
+  const sortRows=l.sortRules.map((r,i)=>box('process',[box('split',[el('strong',{text:'Sort priority '+(i+1)}),box('inline move',[btn('↑',()=>moveEntry(l.sortRules,i,-1),'',i===0),btn('↓',()=>moveEntry(l.sortRules,i,1),'',i===l.sortRules.length-1),btn('Remove',()=>removeEntry(l.sortRules,i),'danger')])]),box('grid three',[fld('Column name',r.field,v=>r.field=v),fld('Direction',r.direction,v=>r.direction=v,{choices:[{value:'asc',label:'Ascending (A–Z / low–high)'},{value:'desc',label:'Descending (Z–A / high–low)'}]}),fld('Value type',r.type,v=>{r.type=v;render();},{choices:[{value:'text',label:'Text'},{value:'number',label:'Number'},{value:'date',label:'Date / timestamp'},{value:'time',label:'Time of day'}]}),fld('Blank values',r.blanks,v=>r.blanks=v,{choices:[{value:'last',label:'Last'},{value:'first',label:'First'}]})]),r.type==='text'?chk('Case-sensitive text sorting',r.caseSensitive,v=>r.caseSensitive=v):null]));
+  c.append(panel('Multi-column final sorting',[el('p',{class:'help',text:'Rows are sorted across the complete prepared data set, in priority order. Ties retain source and original row order. Verify the value type for each key; quick actions suggest a type based on its field name. Number/date/time keys must contain valid values or blanks. Sorting does not change chronological life-cycle calculations or modify the preserved Data sheet.'}),...sortRows,box('inline',[btn('Add sort rule',()=>addSortRule(),'primary',l.sortRules.length>=20),btn('Clear sorting',()=>{l.sortRules=[];dirty=true;render();},'',!sortRows.length)])]));
+  c.append(catalogPanel);
+  const modeSelect=fld('Output column mode',l.columnMode,v=>setColumnMode(v,fields),{choices:[{value:'fixed',label:'Fixed positions — preserve workbook addresses'},{value:'compact',label:'Compact — delete gaps and shift columns left'},{value:'custom',label:'Custom — choose and reorder exact columns'}]});
+  const excluded=fld('Excluded columns (one field per line)',l.excludedColumns.join('\n'),v=>{l.excludedColumns=[...new Map(v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>[fieldKey(x),x])).values()];},{area:true});
+  c.append(panel('Delete or hide output columns',[modeSelect,el('p',{class:'help',text:'Excluded columns are removed from the Monthly Review and review CSV. Fixed mode preserves their original positions as blanks; Compact and Custom modes close gaps. All source values and calculation inputs remain preserved. To remove a field from later calculations, use Remove in Process builder.'}),excluded,box('inline',[btn('Clear exclusions',()=>{l.excludedColumns=[];dirty=true;render();},'',!l.excludedColumns.length),btn('Delete and compact columns',()=>setColumnMode('compact',fields),'primary',l.columnMode!=='fixed')])]));
+  if(l.columnMode==='custom'){
+    const max=Math.max(0,Math.ceil(l.customColumns.length/100)-1);customPage=Math.max(0,Math.min(customPage,max));const list=l.customColumns.slice(customPage*100,(customPage+1)*100);
+    const choose=el('select',{'aria-label':'Select known column'},[el('option',{value:'',text:'Choose known column…'}),...fields.slice(0,500).map(x=>el('option',{value:x,text:x}))]);
+    c.append(panel('Custom output column order',[el('p',{class:'help',text:'Only the listed fields are exported, in this exact order, starting at the workbook’s destination start column. Positional mappings and calculated-column addresses are ignored in Custom mode. Global exclusions still apply.'}),box('inline',[choose,btn('Add selected',()=>{if(choose.value)addCustomColumn(choose.value);}),btn('Add manual column',()=>addCustomColumn(''),'primary'),btn('Use all known columns',()=>{if(confirm('Replace custom column list with all currently known fields?')){l.customColumns=fields.map(field=>({field,label:''}));customPage=0;dirty=true;render();}}),...(schema?.result.outputColumns?.length?[btn('Use inspected workbook order',()=>{if(confirm('Replace custom column list with the last inspected workbook order?')){l.customColumns=schema.result.outputColumns.map(x=>({field:x.field,label:x.label===x.field?'':x.label}));customPage=0;dirty=true;render();}})]:[])]),...list.map((m,j)=>{const i=customPage*100+j;return box('process',[box('split',[el('strong',{text:'Output position '+(i+1)}),box('inline move',[btn('↑',()=>moveEntry(l.customColumns,i,-1),'',i===0),btn('↓',()=>moveEntry(l.customColumns,i,1),'',i===l.customColumns.length-1),btn('Delete',()=>removeEntry(l.customColumns,i),'danger')])]),box('grid',[fld('Field',m.field,v=>m.field=v),fld('Header label (optional)',m.label,v=>m.label=v)])]);}),box('inline',[btn('Previous',()=>{customPage--;render();},'',customPage===0),el('span',{class:'sub',text:(l.customColumns.length?customPage*100+1:0)+'–'+Math.min(l.customColumns.length,(customPage+1)*100)+' of '+l.customColumns.length+' output columns'}),btn('Next',()=>{customPage++;render();},'',customPage>=max)])]));
+  }
+  c.append(panel('Rename output column headings',[el('p',{class:'help',text:'Change exported headings without changing the canonical field names used by calculations, filters and sort rules. An override applies to every exported occurrence of that field.'}),...l.headerOverrides.map((m,i)=>box('process',[box('grid',[fld('Field',m.field,v=>m.field=v),fld('New heading',m.label,v=>m.label=v)]),btn('Remove override',()=>removeEntry(l.headerOverrides,i),'danger')])),btn('Add heading override',()=>addHeaderOverride(),'primary')]));
+  c.append(panel('Apply settings',[box('inline',[btn('Save settings',guarded(()=>saveSettings()),'primary'),btn('Run full review',()=>start('review'),'',!hasFiles||!!running())]),el('p',{class:'help',text:'The consolidated CSV and Data worksheet remain unmodified. Run full review to apply these sorting and column-output rules to the Monthly Review and review CSV.'})]));
+}
+const processTypes=['formula','copy','date','time','joiner','filter','rename','remove','count','sequence','duration','sum','min','max','average'];
+function addJoiner(){P.processes.push({type:'joiner',output:'New Mnemonic',parts:[{kind:'field',field:'',format:'text'},{kind:'field',field:'',format:'text'}],separator:'-',encoding:'plain',blankPolicy:'keep',destination:''});dirty=true;chooseView('process');}
+function renderProcess(c){
+  const names=sourceNames();
+  c.append(panel('Formula reference',[el('p',{class:'help',text:'Use [Column Name] for a field and double quotes for text. Supported operators: + − * / % & = != > < >= <=. Expressions never execute JavaScript.'}),el('div',{class:'formula-sample',text:'IF([OrderQTY] > 1000000, "Large", "Other")\nCONCAT([OrderID], "-", [ISIN])\nDATE([BUS_DT])   TIME([BUS_DT])\nDATEDIFF([Start], [End], "seconds")\nROUND, ABS, NUMBER, TRIM, UPPER, LOWER, LEN, AND, OR, NOT, ISBLANK, COALESCE, CONTAINS'}),el('p',{class:'help',text:'Grouping uses exact field values and stable source-row order for tied timestamps. Duration stays chronological; final output sorting does not renumber life-cycle legs. Date/time formulas treat unzoned timestamps as UTC and convert explicit offsets to UTC (up to microsecond precision). Slash-separated dates use MM/DD/YYYY.'})]));
+  const items=P.processes.map((q,i)=>{
+    const move=(d)=>{const to=i+d;if(to<0||to>=P.processes.length)return;[P.processes[i],P.processes[to]]=[P.processes[to],P.processes[i]];render();};
+    const rows=[box('split',[el('strong',{class:'title',text:(i+1)+'. '+(q.output||q.field||q.type)}),box('inline move',[btn('↑',()=>move(-1),'',i===0),btn('↓',()=>move(1),'',i===P.processes.length-1),btn('Remove',()=>{P.processes.splice(i,1);render();},'danger')])]),box('grid three',[fld('Operation',q.type,v=>{q.type=v;if(v==='joiner'&&!q.parts)q.parts=[{kind:'field',field:'',format:'text'},{kind:'field',field:'',format:'text'}];render();},{choices:processTypes}),...(!['filter','remove'].includes(q.type)?[fld('Output field',q.output||'',v=>q.output=v)]:[]),...(!['filter','remove','rename'].includes(q.type)?[fld('Destination column (optional)',q.destination||'',v=>q.destination=v)]:[])])];
+    if(['rename','remove'].includes(q.type))rows.push(fld('Existing field',q.field||'',v=>q.field=v));
+    if(q.type==='formula'||q.type==='filter'){rows.push(fld('Expression',q.expression||'',v=>q.expression=v,{area:true,placeholder:'[OrderQTY] * 2'}));if(q.type==='formula')rows.push(box('inline',[btn('Test against source preview',()=>start('test',previewSourceName,'',q)),fld('Test source',previewSourceName,v=>previewSourceName=v,{choices:names})]));}
+    if(['copy','date','time'].includes(q.type)){rows.push(box('grid',[fld('Input field',q.field||'',v=>q.field=v),...(q.type==='date'?[fld('Date format',q.dateFormat||'us',v=>q.dateFormat=v,{choices:['us','iso']})]:[]),fld('Include when (optional formula)',q.where||'',v=>q.where=v)]));}
+    if(q.type==='joiner'){
+      q.parts=q.parts||[{kind:'field',field:'',format:'text'},{kind:'field',field:'',format:'text'}];const availableFields=knownFields();
+      rows.push(el('p',{class:'help',text:'Join fields and literal values in order. Use length-prefix encoding for unambiguous composite keys, or plain to match Excel-style mnemonics.'}),...q.parts.map((part,j)=>box('process',[
+        box('split',[el('strong',{text:'Join part '+(j+1)}),box('inline',[btn('↑',()=>moveEntry(q.parts,j,-1),'',j===0),btn('↓',()=>moveEntry(q.parts,j,1),'',j===q.parts.length-1),btn('Remove',()=>removeEntry(q.parts,j),'danger',q.parts.length===1)])]),
+        box('grid three',[fld('Part type',part.kind||'field',v=>{part.kind=v;render();},{choices:['field','literal']}),...(part.kind==='literal'?[fld('Literal text',part.value||'',v=>part.value=v)]:[fld('Field',part.field||'',v=>part.field=v),fld('Pick known field',availableFields.includes(part.field)?part.field:'',v=>{part.field=v;render();},{choices:['',...availableFields.slice(0,500)]})]),fld('Format',part.format||'text',v=>part.format=v,{choices:['text','trim','upper','lower','date-us','date-iso','time','number']})])])),btn('Add field or literal',()=>{q.parts.push({kind:'field',field:'',format:'text'});dirty=true;render();},'',q.parts.length>=50),box('grid three',[fld('Join separator',q.separator??'-',v=>q.separator=v),fld('Key encoding',q.encoding||'plain',v=>q.encoding=v,{choices:[{value:'plain',label:'Plain concatenation'},{value:'escaped',label:'Escape separators'},{value:'length',label:'Length-prefixed (collision-safe)'}]}),fld('Blank values',q.blankPolicy||'keep',v=>q.blankPolicy=v,{choices:[{value:'keep',label:'Keep empty parts'},{value:'skip',label:'Skip empty parts'},{value:'blank',label:'Return blank if any part missing'},{value:'error',label:'Fail on missing part'}]})]),fld('Include when (optional formula)',q.where||'',v=>q.where=v));
+    }
+    if(['copy','date','time','joiner'].includes(q.type))rows.push(box('inline',[btn('Test against source preview',()=>start('test',previewSourceName,'',q)),fld('Test source',previewSourceName,v=>previewSourceName=v,{choices:names})]));
+    if(['count','sequence','duration','sum','min','max','average'].includes(q.type)){rows.push(box('grid',[fld('Group fields (one per line)',(q.groups||[]).join('\n'),v=>q.groups=v.split(/\r?\n/).map(s=>s.trim()).filter(Boolean),{area:true}),fld('Include when (formula, optional)',q.where||'',v=>q.where=v,{area:true})]));if(['sequence','duration'].includes(q.type))rows.push(box('grid',[fld('Sort field',q.sort||'',v=>q.sort=v),fld('Sort value type',q.sortType||'date',v=>q.sortType=v,{choices:['date','number','text']}),...(q.type==='sequence'?[fld('Sequence direction',q.sortDirection||'asc',v=>q.sortDirection=v,{choices:[{value:'asc',label:'Ascending (oldest / smallest first)'},{value:'desc',label:'Descending (newest / largest first)'}]})]:[])]));if(q.type==='duration')rows.push(box('grid',[fld('Duration mode',q.mode||'total',v=>q.mode=v,{choices:[{value:'total',label:'Total on first leg'},{value:'elapsed',label:'Elapsed from first'},{value:'previous',label:'Between consecutive legs'}]}),fld('Unit',q.unit||'seconds',v=>q.unit=v,{choices:['milliseconds','seconds','minutes','hours','days']})]));if(['sum','min','max','average'].includes(q.type))rows.push(fld('Numeric value field',q.value||'',v=>q.value=v));}
+    if(!['filter','remove','rename'].includes(q.type))rows.push(chk('Overwrite existing field intentionally',q.overwrite,v=>q.overwrite=v));
+    return box('process',rows);
+  });
+  c.append(panel('Execution order',[...items,box('inline',[btn('Add process',()=>{P.processes.push({type:'formula',output:'New Field',expression:'',groups:[]});render();},'primary'),btn('Add joiner column',addJoiner),btn('Restore default processes',()=>{if(confirm('Replace current process list with the Smoking High Grade defaults?')){P.processes=structuredClone(state.defaults.processes);render();}})])]));
+}
+function renderLayout(c){const l=P.layout;
+  c.append(panel('Data worksheet',[box('grid three',[fld('Worksheet name',l.dataSheetName,v=>l.dataSheetName=v),fld('Header row',l.dataHeaderRow,v=>l.dataHeaderRow=v,{type:'number',min:1}),fld('First record row',l.dataStartRow,v=>l.dataStartRow=v,{type:'number',min:1}),fld('First column',l.dataStartColumn,v=>l.dataStartColumn=v)]),el('p',{class:'help',text:'Data contains the consolidated aligned source records before filters, with source and original row references.'})]));
+  c.append(panel('Monthly Review worksheet',[box('grid three',[fld('Worksheet name',l.reviewSheetName,v=>l.reviewSheetName=v),fld('Copy source range (blank = none)',l.copyRange,v=>l.copyRange=v),fld('Destination start column',l.destinationStart,v=>l.destinationStart=v),fld('Header row',l.headerRow,v=>l.headerRow=v,{type:'number',min:1}),fld('First record row',l.dataRow,v=>l.dataRow=v,{type:'number',min:1}),fld('Maximum records per XLSX workbook',l.xlsxRowsPerWorkbook||250000,v=>l.xlsxRowsPerWorkbook=v,{type:'number',min:1,max:1048575})]),el('p',{class:'help',text:'Calculation destinations are set in the process builder. Fixed mode preserves positions; compact/custom modes can shift columns. Large XLSX exports are partitioned after all calculations and sorting.'}),box('inline',[btn('Manage columns and sorting',()=>chooseView('columns'),'primary'),chk('Create XLSX workbook',l.xlsx,v=>l.xlsx=v),chk('Create monthly review CSV',l.csv,v=>l.csv=v),chk('TSV',l.tsv,v=>l.tsv=v),chk('JSON Lines',l.jsonl,v=>l.jsonl=v),chk('JSON array',l.json,v=>l.json=v)])]));
+  c.append(panel('Additional output mappings',[el('p',{class:'help',text:'Copy or reorder any retained or calculated field at an exact destination. Fixed and compact modes use these mappings. Custom mode ignores positional mappings and uses its own ordered list.'}),...l.mappings.map((m,i)=>box('mapping',[fld('Field',m.field,v=>m.field=v),fld('Destination',m.destination,v=>m.destination=v),fld('Header label',m.label||'',v=>m.label=v),chk('Replace',m.replace,v=>m.replace=v),btn('Remove',()=>{l.mappings.splice(i,1);render();},'danger')])),btn('Add mapping',()=>{l.mappings.push({field:'',destination:'',label:'',replace:false});render();},'primary')]));
+}
+function downloadJSON(name,obj){const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}),a=el('a',{href:URL.createObjectURL(blob),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);}
+async function renderProfiles(c){
+  const nameInput=el('input',{value:activeProfileName||P.name,'aria-label':'Profile name',maxlength:'100'}),replaceInput=el('input',{type:'checkbox',checked:!!activeProfileName});
+  c.append(panel('Save active review',[
+    el('p',{class:'help',text:activeProfileName?'Editing saved profile: '+activeProfileName+'. Save to update it, or type another profile name to create a separate configuration.':'Save the active source, filter, calculation, sorting and workbook settings as a named profile.'}),
+    box('field',[el('label',{text:'Profile name'}),nameInput]),
+    el('label',{class:'check'},[replaceInput,'Replace existing profile with this name (requires confirmation)']),
+    box('inline',[btn('Save profile',guarded(async()=>{
+      const name=nameInput.value.trim(),existing=(await api('/api/profiles')).find(x=>fieldKey(x)===fieldKey(name));
+      if(existing&&replaceInput.checked&&!confirm('Replace saved profile "'+existing+'"? Previously generated outputs are unaffected.'))return;
+      const x=await api('/api/profile/save',{name,profile:P,replace:replaceInput.checked});activeProfileName=x.name;
+      await saveSettings(true);notify('Saved profile: '+x.name);render();
+    }),'primary'),btn('Export active JSON',()=>downloadJSON((activeProfileName||P.name)+'.json',P))])
+  ]));
+  const query=el('input',{placeholder:'Search saved profiles…','aria-label':'Search profiles'}),list=box('grid two',[]),deletedList=box('grid two',[]);
+  c.append(panel('Saved configurations',[query,list,el('p',{class:'help',text:'Profile actions change configuration files only. Original input files, previous outputs, audit records and running-job snapshots are never deleted.'})]));
+  function makeNameField(label,value){return el('input',{placeholder:label,value,'aria-label':label,maxlength:'100'});}
+  function refresh(message){render();if(message)notify(message);}
+  async function openSaved(n,newPeriod=false){
+    if(dirty&&!confirm('Replace unsaved active settings?'))return;
+    P=await api('/api/profile/load',{name:n});activeProfileName=n;knownHeaders={};previewSourceName='';dirty=!!newPeriod;
+    if(newPeriod){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-1);P.period=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
+    chooseView('sources');notify('Loaded '+n+(newPeriod?' for '+P.period+'. Verify source selections and save a new profile or update the existing one.':'. Adjust the reporting period and files as needed.'));
+  }
+  try{
+    const [saved,deleted]=await Promise.all([api('/api/profiles'),api('/api/profiles/deleted')]);
+    function draw(){
+      const needle=fieldKey(query.value),matches=saved.filter(n=>fieldKey(n).includes(needle));
+      if(!matches.length){list.replaceChildren(el('p',{class:'help',text:saved.length?'No matching profiles.':'No saved profiles yet.'}));return;}
+      list.replaceChildren(...matches.map(n=>{
+        const target=makeNameField('New profile name',''),actions=box('inline',[
+          btn('Load / edit',guarded(()=>openSaved(n)),'primary'),
+          btn('Load for previous month',guarded(()=>openSaved(n,true))),
+          btn('Export JSON',guarded(async()=>downloadJSON(n+'.json',await api('/api/profile/load',{name:n})))),
+          btn('Delete',guarded(async()=>{
+            if(!confirm('Delete saved profile "'+n+'"? It will move to Deleted profiles and can be restored. Your current working settings, source files and review outputs will remain.'))return;
+            await api('/api/profile/delete',{name:n,confirm:true});
+            if(activeProfileName===n)activeProfileName=null;refresh('Moved '+n+' to Deleted profiles.');
+          }),'danger')
+        ]);
+        return box('source',[box('split',[el('h3',{text:n}),activeProfileName===n?el('span',{class:'status running',text:'Active'}):null]),actions,el('div',{class:'bar'}),target,box('inline',[
+          btn('Rename',guarded(async()=>{const x=await api('/api/profile/rename',{name:n,newName:target.value});if(activeProfileName===n)activeProfileName=x.name;refresh('Renamed '+n+' to '+x.name+'.');})),
+          btn('Duplicate',guarded(async()=>{const x=await api('/api/profile/duplicate',{name:n,newName:target.value});refresh('Created copy: '+x.name+'.');}))
+        ])]);
+      }));
+    }
+    query.addEventListener('input',draw);draw();
+    if(!deleted.length)deletedList.append(el('p',{class:'help',text:'No deleted profiles.'}));
+    for(const item of deleted){
+      const target=makeNameField('Restore as',item.name);
+      deletedList.append(box('source',[el('h3',{text:item.name}),el('p',{class:'sub',text:'Deleted '+new Date(item.deletedAt).toLocaleString()}),target,btn('Restore profile',guarded(async()=>{const x=await api('/api/profile/restore',{key:item.key,newName:target.value});refresh('Restored '+x.name+'.');}),'primary')]));
+    }
+  }catch(e){list.replaceChildren(el('p',{class:'error',text:e.message}));}
+  c.append(panel('Deleted profiles',[el('p',{class:'help',text:'Deleted configurations are recoverable. Choose another name if the original name has been reused.'}),deletedList]));
+  const input=el('input',{type:'file',accept:'.json,application/json',onchange:guarded(async()=>{const f=input.files[0];if(!f)return;if(f.size>2*1024*1024)throw new Error('Profile JSON is too large');if(dirty&&!confirm('Replace unsaved active settings?'))return;P=await api('/api/profile/validate',{profile:JSON.parse(await f.text())});activeProfileName=null;knownHeaders={};previewSourceName='';dirty=true;chooseView('sources');notify('Profile imported. Save it if you want to retain it.');})});
+  c.append(panel('Import or new review',[input,box('inline',[btn('New generic review',()=>switchPreset(state.genericDefaults)),btn('Restore High Grade preset',()=>switchPreset(state.defaults))])]));
+}
+function running(){return jobs.find(j=>j.status==='running');}
+async function start(mode,source,field,process){try{if(running())throw new Error('A background job is running. Wait or cancel it first.');if(mode==='unique'&&!field)throw new Error('Enter a column to scan.');if(['review','combine','schema'].includes(mode)&&!sourceNames().some(n=>uiSourceSelected(P.sources[n])))throw new Error('Select one or more enabled datasets (files or folders).');if(['preview','unique','test'].includes(mode)&&(!Object.hasOwn(P.sources,source)||!sourceHasInput(P.sources[source])))throw new Error('Choose a dataset with a file or folder first.');const j=await api('/api/run',{mode,profile:P,source,field,process});jobs.unshift(j);selectedResult=j.id;chooseView('jobs');notify('Background job started. You can continue editing settings while it runs.');}catch(e){notify(e.message,true);}}
+function table(headers,rows){const th=el('tr',{},headers.map((h,i)=>el('th',{text:h||'—',title:(i+1)+': '+h})));const body=rows.map(a=>el('tr',{},headers.map((_,i)=>el('td',{text:a[i]??'',title:String(a[i]??'')}))));return box('table-wrap',[el('table',{},[el('thead',{},[th]),el('tbody',{},body)])]);}
+function renderJobs(c){
+  const active=running();c.append(panel('Background jobs',[active?box('notice',[el('strong',{text:active.stage}),el('div',{class:'sub',text:(active.records||0).toLocaleString()+' records • '+(active.elapsed||0)+' seconds • '+(active.detail||'')}),box('progress',[el('span')]),btn('Cancel job',guarded(async()=>{if(confirm('Stop the running job?')){await api('/api/cancel',{id:active.id});await poll();}}),'danger')]):el('p',{class:'help',text:'No job is currently running.'}),...jobs.slice(0,30).map(j=>box('job',[box('split',[el('strong',{text:j.mode.toUpperCase()+' · '+(j.profile?.name||'Review')}),el('span',{class:'status '+j.status,text:j.status})]),el('div',{class:'sub',text:new Date(j.started).toLocaleString()+' · '+(j.elapsed||0)+'s · '+(j.result?.records??j.records??0).toLocaleString()+' records'}),j.error?el('div',{class:'error',text:j.error}):null,btn('View details',()=>{selectedResult=j.id;render();})]))]));
+  const j=jobs.find(x=>x.id===selectedResult)||jobs.find(x=>x.result);
+  if(j?.result){const r=j.result,children=[];if(r.rawRecords!==undefined)children.push(box('metrics',[metric('Source records',r.rawRecords.toLocaleString()),metric('Result records',r.records.toLocaleString()),metric('Excluded',Math.max(0,r.rawRecords-r.records).toLocaleString())]));
+    if(r.inputFiles!=null)children.push(el('p',{class:'help',text:r.inputFiles+' input files processed'}));if(r.convertedFolder)children.push(el('div',{class:'path',text:'Converted source CSVs: '+r.convertedFolder}));if(r.previewFile)children.push(el('p',{class:'help',text:'Preview: '+r.previewFile+' ('+r.scannedFiles+' of '+r.totalFiles+' files scanned)'}));if(r.folder)children.push(el('div',{class:'path',text:r.folder}));
+    if(r.outputs?.length){children.push(box('file-actions',r.outputs.map(o=>btn(o.name,guarded(async()=>{const rr=await fetch('/api/download',{method:'POST',headers:{'X-MRS-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({job:j.id,name:o.name})});if(!rr.ok)throw new Error((await rr.json()).error);const size=Number(rr.headers.get('Content-Length'));if(size>50*1024*1024){await rr.body.cancel();notify('Large output is already saved locally at '+o.path+'. Open it from File Explorer to avoid loading it into browser memory.');return;}const blob=await rr.blob(),url=URL.createObjectURL(blob),a=el('a',{href:url,download:o.name});a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);})))));}
+    if(r.warnings?.length)children.push(el('details',{},[el('summary',{text:r.warnings.length+' warnings'}),...r.warnings.slice(0,500).map(w=>el('div',{class:'small',text:w}))]));
+    if(r.values){const values=el('select',{multiple:true,size:'10','aria-label':'Unique values'},r.values.map(v=>el('option',{value:v,text:v||'(blank)'})));children.push(el('h3',{text:'Unique values'}),el('p',{class:'help',text:r.truncated?'More than 5,000 values; showing the first 5,000.':'Select values to retain, using Ctrl or Shift for multiple selections.'}),values,btn('Add selected values as filter',()=>{const vals=[...values.selectedOptions].map(o=>o.value);P.filters.push({field:j.field||'',values:vals,caseSensitive:false});chooseView('prepare');notify('Filter added. Verify the column and selections.');},'primary'));}
+    if(j.mode==='schema'&&r.headers)children.push(el('h3',{text:'Available columns'}),el('p',{class:'help',text:r.headers.length+' fields across '+r.scannedSources+' datasets / '+r.scannedFiles+' files.'}),btn('Manage columns & sorting',()=>chooseView('columns'),'primary'),table(['Field'],r.headers.slice(0,200).map(h=>[h])));if(r.headers&&r.preview)children.push(el('h3',{text:'Result preview'}),table(r.headers,r.preview));c.append(panel('Selected job results',children));
+  }else if(j?.error)c.append(panel('Selected job error',[el('p',{class:'error',text:j.error})]));
+}
+function luminance(c){const n=parseInt(c.slice(1),16),a=[n>>16&255,n>>8&255,n&255].map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return .2126*a[0]+.7152*a[1]+.0722*a[2];}
+function renderAppearance(c){
+  const names=sourceNames();
+  const labels={background:'Dashboard background',panel:'Panel background',text:'Primary text',muted:'Secondary text',accent:'Buttons & accent',border:'Borders',sidebar:'Sidebar background',sidebarText:'Sidebar text'};
+  function ratio(a,b){const x=luminance(a),y=luminance(b);return ((Math.max(x,y)+.05)/(Math.min(x,y)+.05)).toFixed(2);}
+  const warning=el('p',{class:'help',text:''});function contrast(){const r=ratio(T.text,T.panel),r2=ratio(T.sidebarText,T.sidebar);warning.textContent='Text/panel contrast: '+r+':1 · Sidebar: '+r2+':1'+(Number(r)<4.5||Number(r2)<4.5?' · Consider a higher contrast (4.5:1 recommended).':'');}
+  const fields=Object.entries(labels).map(([k,label])=>{const color=el('input',{type:'color',class:'swatch',value:T[k],'aria-label':label}),hex=el('input',{type:'text',value:T[k],'aria-label':label+' hex'});function update(v){if(!/^#[0-9a-f]{6}$/i.test(v))return;T[k]=v;color.value=v;hex.value=v;applyTheme();contrast();dirty=true;}color.addEventListener('input',()=>update(color.value));hex.addEventListener('change',()=>{if(!/^#[0-9a-f]{6}$/i.test(hex.value)){notify('Use a six-digit hex color such as #196c78.',true);hex.value=T[k];}else update(hex.value);});return box('field',[el('label',{text:label}),box('theme-control',[color,hex])]);});
+  c.append(panel('Theme preferences',[box('inline',Object.entries(state.themes).map(([n,v])=>btn(n,()=>{T={...T,...v};applyTheme();render();}))),el('div',{class:'bar'}),box('grid three',fields),box('grid',[fld('Font family',T.font,v=>{T.font=v;applyTheme();},{choices:['system-ui','Segoe UI','Arial','Verdana','Consolas']}),fld('Text size',T.fontSize,v=>{T.fontSize=Math.max(12,Math.min(20,v));applyTheme();},{type:'number',min:12,max:20})]),warning,box('inline',[btn('Invert all colors',()=>{for(const k of Object.keys(labels))T[k]='#'+(0xffffff-parseInt(T[k].slice(1),16)).toString(16).padStart(6,'0');applyTheme();render();}),btn('Reset to defaults',()=>{T=structuredClone(state.themes.Light);applyTheme();render();}),btn('Save appearance',guarded(()=>saveSettings()),'primary'),btn('Export theme',()=>downloadJSON('MRS-theme.json',T))])]));
+  contrast();const tfile=el('input',{type:'file',accept:'.json',onchange:guarded(async()=>{const f=tfile.files[0];if(!f)return;if(f.size>65536)throw new Error('Theme file too large');const raw=JSON.parse(await f.text());for(const k of Object.keys(labels))if(/^#[0-9a-f]{6}$/i.test(raw[k]))T[k]=raw[k];if(Number.isFinite(raw.fontSize))T.fontSize=Math.min(20,Math.max(12,raw.fontSize));if(['system-ui','Segoe UI','Arial','Verdana','Consolas'].includes(raw.font))T.font=raw.font;applyTheme();render();notify('Theme imported. Save appearance to retain it.');})});
+  c.append(panel('Import theme and local folders',[tfile,...names.map(n=>box('inline',[fld(n,folders[n]||P.sources[n].folder||state.downloads,v=>{folders[n]=v;P.sources[n].folder=v;}),btn('Reset',()=>{folders[n]=state.downloads;P.sources[n].folder=state.downloads;render();})])),el('p',{class:'help',text:'Preferences are stored locally. Themes do not change review calculations.'})]));
+}
+function browse(target,mode,folder){browseFor=target;browseMode=mode;bulkPaths.clear();browseState=null;$('browseList').replaceChildren();$('browseTitle').textContent=mode==='folder'?'Choose workspace folder':mode==='sourceFolder'?'Choose input folder for '+target:mode==='multi'?'Add multiple dataset files':'Browse '+target+' files';$('chooseFolder').hidden=mode==='file';$('chooseFolder').textContent=mode==='multi'?'Add selected files (0)':'Use this folder';$('chooseFolder').disabled=mode==='multi';$('fileSearch').value='';if(!$('browseDialog').open)$('browseDialog').showModal();loadFolder(folder);}
+async function loadFolder(folder){try{const data=await api('/api/browse',{folder});browseState=data;$('folderPath').value=data.folder;$('drive').replaceChildren(...data.roots.map(r=>el('option',{value:r,text:r})));$('drive').value=data.roots.find(r=>data.folder.toLowerCase().startsWith(r.toLowerCase()))||'';drawBrowse();}catch(e){$('browseNote').textContent=e.message;}}
+function drawBrowse(){if(!browseState)return;const q=$('fileSearch').value.toLowerCase(),dirs=browseState.dirs.filter(x=>x.name.toLowerCase().includes(q)),files=!['folder','sourceFolder'].includes(browseMode)?browseState.files.filter(x=>x.name.toLowerCase().includes(q)):[];
+  $('browseList').replaceChildren(...dirs.map(d=>el('button',{class:'browse-item',onclick:()=>loadFolder(d.path)},[el('span',{text:'▸ '+d.name}),el('span',{text:'Folder'})])),...files.map(f=>{
+    if(browseMode==='multi'){const checked=bulkPaths.has(f.path);return el('label',{class:'browse-item'},[box('inline',[el('input',{type:'checkbox',checked,disabled:!checked&&bulkPaths.size+sourceNames().length>=(state.maxSources||100),onchange:e=>{if(e.target.checked)bulkPaths.add(f.path);else bulkPaths.delete(f.path);drawBrowse();}}),el('span',{text:f.name})]),el('span',{class:'sub',text:fmtSize(f.size)})]);}
+    return el('button',{class:'browse-item',onclick:guarded(async()=>{const info=await api('/api/file',{file:f.path,maxMiB:P.maxMiB});$('browseDialog').close();confirmFile(browseFor,info);})},[el('span',{text:f.name}),el('span',{class:'sub',text:fmtSize(f.size)})]);
+  }));
+  $('browseNote').textContent=(browseState.truncated?'First 2,000 entries listed. ':'')+dirs.length+' folders · '+files.length+' files'+(browseMode==='multi'?' · '+bulkPaths.size+' selected (including other folders)':'');
+  if(browseMode==='multi'){$('chooseFolder').textContent='Add selected files ('+bulkPaths.size+')';$('chooseFolder').disabled=!bulkPaths.size;}
+}
+async function addSelectedFiles(){
+  const paths=[...bulkPaths];if(!paths.length)return;if(paths.length+sourceNames().length>(state.maxSources||100))throw new Error('Too many datasets');
+  const existing=new Set(sourceNames().map(n=>P.sources[n].file).filter(Boolean));const uniquePaths=paths.filter(p=>!existing.has(p));if(!uniquePaths.length)throw new Error('These files are already assigned to datasets.');
+  const infos=await Promise.all(uniquePaths.map(file=>api('/api/file',{file,maxMiB:P.maxMiB})));
+  for(const info of infos)createDataset(filenameDatasetName(info),info);
+  $('browseDialog').close();bulkPaths.clear();render();if(P.rememberFolders){await api('/api/preferences',{theme:T,sourceFolders:folders});try{await saveSettings(true);}catch{}}
+  notify('Added '+infos.length+' dataset'+(infos.length===1?'':'s')+(paths.length!==uniquePaths.length?'; already-selected files were skipped.':'.'));
+}
+function confirmFile(source,info){pending={source,info};$('confirmDetails').replaceChildren(el('strong',{text:info.name}),el('p',{class:'path',text:info.path}),el('p',{text:fmtSize(info.size)+' · Modified '+new Date(info.mtime).toLocaleString()}));$('confirmDialog').showModal();}
+$('closeBrowse').onclick=()=>$('browseDialog').close();$('up').onclick=()=>browseState&&loadFolder(browseState.parent);$('downloads').onclick=()=>loadFolder(state.downloads);$('drive').onchange=()=>loadFolder($('drive').value);$('goFolder').onclick=()=>loadFolder($('folderPath').value);$('fileSearch').oninput=drawBrowse;$('chooseFolder').onclick=guarded(async()=>{if(browseMode==='multi'){await addSelectedFiles();return;}if(browseState){if(browseMode==='sourceFolder'){const s=P.sources[browseFor];if(!s)throw new Error('Dataset was removed');s.folder=browseState.folder;s.mode='folder';s.enabled=true;delete knownHeaders[browseFor];if(P.rememberFolders)folders[browseFor]=s.folder;}else P.workspace=browseState.folder;dirty=true;render();$('browseDialog').close();if(P.rememberFolders)try{await saveSettings(true);}catch{await api('/api/preferences',{theme:T,sourceFolders:folders});}}});
+$('confirmNo').onclick=()=>$('confirmDialog').close();$('confirmBrowse').onclick=()=>{const x=pending;$('confirmDialog').close();browse(x.source,'file',x.info.folder);};$('confirmYes').onclick=guarded(async()=>{const {source,info}=pending;if(!Object.hasOwn(P.sources,source))throw new Error('Dataset has been removed');P.sources[source].file=info.path;P.sources[source].mode='file';P.sources[source].enabled=true;delete knownHeaders[source];dirty=true;if(P.rememberFolders){P.sources[source].folder=info.folder;folders[source]=info.folder;}$('confirmDialog').close();render();if(P.rememberFolders){await api('/api/preferences',{theme:T,sourceFolders:folders});try{await saveSettings(true);}catch{ /* Folder is saved even if the draft profile is incomplete. */ }}notify('Selected '+info.name+' for '+source+'.');});
+$('saveCurrent').onclick=guarded(()=>saveSettings());$('runTop').onclick=()=>start('review');
+async function poll(){if(polling)return;polling=true;try{const before=running()?.id;const updated=await api('/api/jobs');jobs=updated;for(const j of jobs)if(['preview','unique'].includes(j.mode)&&j.status==='completed'&&j.result?.headers&&P.sources[j.source]&&j.profile&&sourceSignature(P)===sourceSignature(j.profile))knownHeaders[j.source]=j.result.headers;const a=running();$('sideStatus').textContent=a?'Processing · '+a.stage:'Local engine ready';$('runTop').disabled=!!a;if(activeView==='jobs'&&(a||before))render();if(before&&!a&&activeView!=='jobs'){const j=jobs.find(x=>x.id===before);notify('Job '+j?.status+(j?.error?': '+j.error:''),j?.status==='failed');}}catch(e){$('sideStatus').textContent='Server not reachable';}finally{polling=false;}}
+(async()=>{try{state=await api('/api/state');P=state.preferences.profile||state.defaults;activeProfileName=state.preferences.activeProfileName||null;T=state.preferences.theme||state.themes.Light;folders=state.preferences.sourceFolders||{};for(const n of sourceNames())if(folders[n]&&P.rememberFolders&&P.sources[n].mode!=='folder')P.sources[n].folder=folders[n];jobs=state.jobs||[];for(const j of jobs)if(['preview','unique'].includes(j.mode)&&j.result?.headers&&P.sources[j.source]&&j.profile&&sourceSignature(P)===sourceSignature(j.profile))knownHeaders[j.source]=j.result.headers;$('version').textContent='Version '+state.version;applyTheme();chooseView('sources');setInterval(poll,1200);}catch(e){notify(e.message,true);}})();
+</script></body></html>`;
+
+/* Deterministic regression tests using synthetic transactions; no corporate data. */
+async function selfTest(){
+  const assert=require('node:assert/strict'),root=await fsp.mkdtemp(path.join(os.tmpdir(),'mrs-selftest-'));
+  try{
+    const p=defaults();p.workspace=root;p.period='2026-01';p.name='Test Review';
+    const h=['BUS_DT','OrderQTY','DSTEE','ISIN','OrderID','scrtztn_subtp_cd','isin','ISIN_2'];
+    const data=[
+      ['2026-01-05 09:00:30','100','T','US123','ORDER1','CORP DBT','secondary1','explicit1'],
+      ['2026-01-05 09:00:00','100','B','US123','ORDER1','CORP DBT','secondary2','explicit2'],
+      ['2026-01-05 09:01:00','100','D','US123','ORDER1','GLOB CORP','secondary3','explicit3'],
+      ['2026-01-05 09:02:00','200','I','US123','ORDER2','CORP DBT','secondary4','explicit4'],
+      ['2026-01-05 09:03:00','999','I','US999','ORDER3','OTHER','secondary5','explicit5']
+    ];
+    for(let i=0;i<4;i++){const file=path.join(root,'source'+i+(i===2?'.xlsx':'.csv'));const a=i===3?data.slice(3):[data[i]];if(i===2)await writeXLSX(file,[{name:'Transactions',headers:h,rows:()=>a,headerRow:1,dataRow:2}]);else await fsp.writeFile(file,csvLine(h)+a.map(csvLine).join(''));p.sources[SOURCES[i]].file=file;}
+    const resolved=headerResolve(['ISIN','isin','ISIN_2','ISIN'],0,{}).map(h=>h.resolved);assert.deepEqual(resolved,['ISIN','isin_3','ISIN_2','ISIN_4']);
+    const combined=await runReview(p,id(),true);assert.equal(combined.records,5);assert.equal(combined.headers.filter(x=>norm(x)==='isin').length,1);assert.equal(combined.headers.filter(x=>norm(x)==='isin_3').length,1);
+    const allXlsx=structuredClone(p);for(let i=0;i<4;i++){const file=path.join(root,'all-xlsx-'+i+'.xlsx');await writeXLSX(file,[{name:'Transactions',headers:h,rows:()=>i===3?data.slice(3):[data[i]],headerRow:1,dataRow:2}]);allXlsx.sources[SOURCES[i]].file=file;}const xAll=await runReview(allXlsx,id(),true);assert.equal(xAll.records,5);assert.equal(xAll.headers.filter(x=>norm(x)==='isin_3').length,1);
+    const result=await runReview(p,id());assert.equal(result.rawRecords,5);assert.equal(result.records,4);const at=x=>col(x);
+    assert.deepEqual(result.preview.map(a=>a[at('BW')]),[1,2,3,1]);
+    assert.deepEqual(result.preview.map(a=>a[at('BX')]),[3,3,3,1]);
+    assert.deepEqual(result.preview.map(a=>a[at('BY')]),[60,'','',0]);
+    assert.deepEqual(result.preview.map(a=>a[at('CA')]),[2,'','',2]);
+    assert.equal(result.preview[0][at('BV')],'ORDER1-US123-01/05/2026');
+    assert.equal(result.preview[0][at('BR')],'09:00:00');
+    const xlsx=result.outputs.find(x=>x.kind==='xlsx').path,d=dbOpen(path.join(root,'test.sqlite')),read=[];
+    for await(const r of xlsxRows(xlsx,'Monthly Review',d,{}))read.push(r);
+    assert.equal(read[0].number,8);assert.equal(read[1].number,9);assert.equal(read[1].values[at('BW')],'1');d.close();
+    const special=path.join(root,'special.csv');await fsp.writeFile(special,'A,B,C\r\n"multi\nline","has,""quote""",0042\r\n');
+    const csv=[];for await(const r of csvRows(special))csv.push(r.values);assert.deepEqual(csv[1],['multi\nline','has,"quote"','0042']);
+    assert.equal(eventTime('2026-01-05T09:00:00-05:00'),Date.UTC(2026,0,5,14));
+    assert.equal(dateText(eventTime('46027')),'01/05/2026');assert.equal(eventMicros('2026-01-05T09:00:00.000002')-eventMicros('2026-01-05T09:00:00.000001'),1);assert.equal(timeText(eventTime('2026-01-05T09:00:00.123456')),'09:00:00.123456');
+    const p2=structuredClone(p);p2.layout.xlsxRowsPerWorkbook=2;p2.layout.headerRow=3;p2.layout.dataRow=6;p2.layout.destinationStart='D';p2.layout.mappings=[{field:'Unique Mnemonic',destination:'C',label:'Key'}];p2.processes.find(q=>q.type==='duration').mode='previous';const r2=await runReview(p2,id());assert.deepEqual(r2.preview.map(a=>a[at('BY')]),[0,30,30,0]);assert.equal(r2.headers[2],'Key');const split=r2.outputs.filter(o=>o.kind==='xlsx');assert.equal(split.length,3);assert.equal(split.reduce((n,o)=>n+o.dataRecords,0),5);assert.equal(split.reduce((n,o)=>n+o.reviewRecords,0),4);
+    assert.equal(compileFormula('IF([Qty] > 10, ROUND([Qty] / 3, 2), 0)',['Qty'])(['12']),4);
+    assert.throws(()=>compileFormula('process.exit()',['Qty']));
+    // Compatibility and arbitrary dataset regression: seven configured, six active.
+    const legacy=structuredClone(p);delete legacy.sourceOrder;for(const x of Object.values(legacy.sources)){delete x.enabled;delete x.delimiter;}
+    const migrated=normalizeProfile(legacy);assert.deepEqual(migrated.sourceOrder,SOURCES);assert(migrated.sourceOrder.every(n=>migrated.sources[n].enabled));
+    const generic=genericDefaults();generic.workspace=root;generic.period='2026-01';generic.name='Generic Regression';generic.sources={};generic.sourceOrder=['Reconciliation','Reference Data','Bookings','Client Data','Daily Positions','Exception Log','Disabled Dataset'];generic.layout.xlsxRowsPerWorkbook=3;
+    for(let i=0;i<6;i++){const n=generic.sourceOrder[i],file=path.join(root,'arbitrary-'+i+(i===1?'.xlsx':i===3?'.tsv':'.csv'));const x=generic.sources[n]={...sourceDefaults(),file};
+      if(i===1){await writeXLSX(file,[{name:'Reference',headers:['Identifier','Amount','Extra'],rows:()=>[['ID1','10','ref']],headerRow:1,dataRow:2}]);x.sheet='Reference';x.aliases={Identifier:'ID'};}
+      else if(i===3){await fsp.writeFile(file,'Amount\tID\n30\tID3\n');x.delimiter='\t';}
+      else await fsp.writeFile(file,'ID,Amount\nID'+i+','+(i*10)+'\n');
+    }
+    generic.sources['Disabled Dataset']={...sourceDefaults(),file:path.join(root,'missing.csv'),enabled:false};
+    const gp=normalizeProfile(JSON.parse(JSON.stringify(generic)));assert.deepEqual(gp.sourceOrder,generic.sourceOrder);assert.equal(Object.keys(gp.sources).length,7);assert.equal(gp.filters.length,0);
+    const fullGeneric=await runReview(gp,id());assert.equal(fullGeneric.records,6);assert.equal(fullGeneric.outputs.filter(x=>x.kind==='xlsx').length,2);
+    assert.deepEqual(fullGeneric.headers,['ID','Amount','Extra',META_SOURCE,META_ROW,META_FILE]);
+    assert.deepEqual(fullGeneric.preview.map(a=>a[3]),generic.sourceOrder.slice(0,6));assert.equal(fullGeneric.preview[1][0],'ID1');assert.equal(fullGeneric.preview[3][0],'ID3');
+    assert(fullGeneric.preview.every(a=>a[4]===2));
+    const customPreview=await previewSource(gp,'Reference Data','ID');assert.deepEqual(customPreview.values,['ID1']);const multiSchema=await inspectSchema(gp);assert.equal(multiSchema.scannedSources,6);assert.deepEqual(multiSchema.sourceHeaders,['ID','Amount','Extra',META_SOURCE,META_ROW,META_FILE]);
+    const reordered=structuredClone(gp);reordered.sourceOrder=['Exception Log',...gp.sourceOrder.filter(n=>n!=='Exception Log')];const reversed=await runReview(reordered,id(),true);assert.equal(reversed.preview[0][reversed.headers.indexOf(META_SOURCE)],'Exception Log');
+    assert.throws(()=>normalizeProfile({...generic,sourceOrder:['Missing']}),/Source order/);
+    assert.throws(()=>normalizeProfile({...generic,sources:{Foo:sourceDefaults(),foo:sourceDefaults()},sourceOrder:['Foo','foo']}),/Duplicate dataset name/);
+    assert.throws(()=>normalizeProfile({...generic,sources:JSON.parse('{"__proto__":{}}'),sourceOrder:['__proto__']}),/dataset name/i);
+    // A local XLSX can also be selected twice if both sources specify distinct worksheets.
+    const multi=path.join(root,'two-sheets.xlsx');await writeXLSX(multi,[{name:'Sheet A',headers:['Value'],rows:()=>[['first']],headerRow:1,dataRow:2},{name:'Sheet B',headers:['Value'],rows:()=>[['second']],headerRow:1,dataRow:2}]);
+    const m=genericDefaults();m.name='Multiple Worksheets';m.workspace=root;m.sourceOrder=['Dataset A','Dataset B'];m.sources={'Dataset A':{...sourceDefaults(),file:multi,sheet:'Sheet A'},'Dataset B':{...sourceDefaults(),file:multi,sheet:'Sheet B'}};
+    const sheetResult=await runReview(m,id(),true);assert.deepEqual(sheetResult.preview.map(a=>a[0]),['first','second']);
+    const repeated=structuredClone(m);repeated.sources['Dataset B'].sheet='Sheet A';await assert.rejects(()=>runReview(repeated,id(),true),/Same file.sheet/);
+    // Sorting and output-column regression: sort on a hidden field; partition after sorting.
+    const sortFile=path.join(root,'sort-data.csv');await fsp.writeFile(sortFile,
+      'Desk,Quantity,TradeDate,Code,Note\n'+
+      'alpha,2,2026-02-03,A2,n1\nAlpha,10,2026-02-02,A10,n2\nbeta,10,2026-01-01,B10,n3\nalpha,,2026-02-01,ABLANK,n4\nalpha,10,2026-02-01,A10EARLY,n5\nalpha,10,2026-02-01,A10TIE,n6\n,5,2026-03-01,X5,n7\n');
+    const sc=genericDefaults();sc.name='Sorting Regression';sc.workspace=root;sc.sources['Dataset 1'].file=sortFile;sc.layout.xlsxRowsPerWorkbook=3;
+    sc.processes=[{type:'formula',output:'Gross',expression:'IF(ISBLANK([Quantity]), 0, NUMBER([Quantity])*2)',destination:'I'},
+      {type:'rename',field:'Gross',output:'Amount'},{type:'remove',field:'Note'}];
+    sc.layout.sortRules=[{field:'Desk',type:'text',direction:'asc',blanks:'last',caseSensitive:false},{field:'Quantity',type:'number',direction:'desc',blanks:'last'},{field:'TradeDate',type:'date',direction:'asc',blanks:'last'}];
+    sc.layout.columnMode='custom';sc.layout.customColumns=[{field:'Code',label:'Trade reference'},{field:'Desk'},{field:'Quantity'},{field:'TradeDate'},{field:'Amount'}];
+    sc.layout.excludedColumns=['Desk'];sc.layout.headerOverrides=[{field:'Quantity',label:'Volume'}];
+    const schemaResult=await inspectSchema(sc);assert(schemaResult.sourceHeaders.includes('Note'));assert(!schemaResult.headers.includes('Note'));assert(schemaResult.headers.includes('Amount'));assert(!schemaResult.headers.includes('Gross'));assert.equal(schemaResult.outputColumns[0].label,'Trade reference');
+    const sortedResult=await runReview(sc,id());assert.deepEqual(sortedResult.headers,['Trade reference','Volume','TradeDate','Amount']);
+    const expected=['A10EARLY','A10TIE','A10','A2','ABLANK','B10','X5'];
+    assert.deepEqual(sortedResult.preview.map(a=>a[0]),expected);assert.equal(sortedResult.preview[0][3],20);assert.equal(sortedResult.preview[4][3],0);
+    const outputParts=sortedResult.outputs.filter(x=>x.kind==='xlsx');assert.equal(outputParts.length,3);
+    const workbookIds=[];const sortDb=dbOpen(path.join(root,'sort-check.sqlite'));
+    try{
+      for(const part of outputParts){let first=true;for await(const row of xlsxRows(part.path,'Monthly Review',sortDb,{})){if(first){first=false;assert.deepEqual(row.values,sortedResult.headers);continue;}workbookIds.push(row.values[0]);}}
+      let first=true;for await(const row of xlsxRows(outputParts[0].path,'Data',sortDb,{})){if(first){first=false;assert(row.values.includes('Note'));assert(row.values.includes('Desk'));assert(!row.values.includes('Volume'));}else{assert.equal(row.values[3],'A2');break;}}
+    }finally{sortDb.close();}
+    assert.deepEqual(workbookIds,expected);
+    const fixed=structuredClone(sc);fixed.layout.columnMode='fixed';fixed.layout.xlsx=false;const fixedResult=await runReview(fixed,id());
+    assert.equal(fixedResult.headers[col('A')],'');assert.equal(fixedResult.headers[col('B')],'Volume');assert.equal(fixedResult.headers[col('I')],'Amount');
+    const compact=structuredClone(fixed);compact.layout.columnMode='compact';const compactResult=await runReview(compact,id());assert.deepEqual(compactResult.headers,['Volume','TradeDate','Code',META_SOURCE,META_ROW,META_FILE,'Amount']);
+    const deleted=structuredClone(compact);deleted.processes.push({type:'remove',field:'Amount'});const deletedResult=await runReview(deleted,id());assert(!deletedResult.headers.includes('Amount'));assert.equal(deletedResult.records,7);
+    const blanks=structuredClone(sc);blanks.layout.xlsx=false;blanks.layout.sortRules=[{field:'Quantity',type:'number',direction:'asc',blanks:'first'}];const blankResult=await runReview(blanks,id());assert.equal(blankResult.preview[0][0],'ABLANK');assert.equal(blankResult.preview[1][0],'A2');
+    const oldSort=structuredClone(sc);delete oldSort.layout.sortRules;oldSort.layout.sortOutput='Quantity';oldSort.layout.sortType='number';delete oldSort.layout.sortDirection;assert.equal(normalizeProfile(oldSort).layout.sortRules[0].direction,'asc');assert.equal(timeOfDayMicros('12:00 PM'),timeOfDayMicros('0.5'));assert.equal(timeOfDayMicros('09:30:00.000001')-timeOfDayMicros('09:30:00'),1);
+    const dup=structuredClone(sc);dup.layout.sortRules.push({field:'desk',direction:'asc',type:'text'});assert.throws(()=>normalizeProfile(dup),/Duplicate sort column/);
+    const seq=genericDefaults();seq.name='Descending Sequence';seq.workspace=root;const seqFile=path.join(root,'rank.csv');await fsp.writeFile(seqFile,'Value\n1\n3\n2\n');seq.sources['Dataset 1'].file=seqFile;seq.layout.xlsx=false;seq.layout.sortRules=[{field:'Value',type:'number',direction:'asc'}];seq.processes=[{type:'sequence',output:'Rank',groups:[],sort:'Value',sortType:'number',sortDirection:'desc',destination:'E'}];
+    const seqResult=await runReview(seq,id());assert.deepEqual(seqResult.preview.map(a=>a[4]),[3,2,1]);
+    const td=genericDefaults();td.name='Time Sort';td.workspace=root;const tf=path.join(root,'times.csv');await fsp.writeFile(tf,'Time,ID\n09:30:00.000001,late\n0.5,noon\n09:30:00,early\n,blank\n');td.sources['Dataset 1'].file=tf;td.layout.xlsx=false;td.layout.sortRules=[{field:'Time',type:'time',direction:'asc',blanks:'last'}];const tr=await runReview(td,id());assert.deepEqual(tr.preview.map(a=>a[1]),['early','late','noon','blank']);
+    // Folder ingestion, row bounds, literal/field joiners, worksheet placement and all exports.
+    const folder=path.join(root,'folder-inputs'),nested=path.join(folder,'sub');await fsp.mkdir(nested,{recursive:true});
+    await fsp.writeFile(path.join(folder,'input-a.csv'),'preamble\nUnused,ISIN,isin,OrderID,BUS_DT,Amount\nskip,X,Y,BAD,2026-01-01 03:00:00,0\none,US1,US2,A,2026-01-03 09:00:00,3\nend,XX,YY,BAD,2026-01-01 00:00:00,0\n');
+    await fsp.writeFile(path.join(nested,'input-b.tsv'),'preamble\nUnused\tISIN\tisin\tOrderID\tBUS_DT\tAmount\nskip\tX\tY\tBAD\t2026-01-01 03:00:00\t0\none\tUS1\tUS3\tB\t2026-01-02 09:00:00\t7\nend\tXX\tYY\tBAD\t2026-01-01 00:00:00\t0\n');
+    await fsp.writeFile(path.join(folder,'ignore.csv'),'ID\nignored\n');
+    const fg=genericDefaults();fg.name='Folder regression';fg.workspace=path.join(folder,'output');fg.sourceOrder=['Folder'];fg.sources={Folder:{...sourceDefaults(),mode:'folder',folder,pattern:'input-*.csv;input-*.tsv',recursive:true,range:'B:F',headerRow:2,firstDataRow:4,lastDataRow:4}};
+    fg.layout={...fg.layout,dataSheetName:'Aligned Inputs',reviewSheetName:'Review Output',dataHeaderRow:3,dataStartRow:5,dataStartColumn:'B',headerRow:6,dataRow:8,destinationStart:'C',columnMode:'custom',xlsxRowsPerWorkbook:100,xlsx:true,csv:true,tsv:true,json:true,jsonl:true,customColumns:[{field:'Key',label:'Mnemonic'},{field:'ISIN',label:'Code'},{field:'ISIN_2',label:'Code'},{field:'Amount'},{field:META_FILE}],sortRules:[{field:'Amount',type:'number',direction:'desc'}]};
+    fg.processes=[{type:'date',output:'Date',field:'BUS_DT',dateFormat:'us'},{type:'joiner',output:'Key',parts:[{kind:'literal',value:'PREFIX'},{field:'OrderID',format:'upper'},{field:'Date',format:'date-us'}],separator:'-',encoding:'plain'},{type:'joiner',output:'CollisionSafe',parts:[{field:'OrderID'},{field:'ISIN'}],encoding:'length'}];
+    const fr=await runReview(fg,id());assert.equal(fr.inputFiles,2);assert.equal(fr.records,2);assert.deepEqual(fr.headers,['','', 'Mnemonic','Code','Code_2','Amount',META_FILE]);assert.equal(fr.preview[0][2],'PREFIX-B-01/02/2026');assert.equal(fr.preview[0][4],'US3');assert.equal(fr.preview[0][5],'7');assert.equal(fr.preview[0][6],'sub/input-b.tsv');
+    assert.equal((await fsp.readdir(fr.convertedFolder)).length,2);for(const k of ['xlsx','csv','tsv','json','jsonl'])assert(fr.outputs.some(o=>o.kind===k));
+    const jsonExport=fr.outputs.find(o=>o.kind==='json'&&o.name!=='audit.json');const jj=JSON.parse(await fsp.readFile(jsonExport.path,'utf8'));assert.equal(jj.length,2);assert.equal(jj[0].Code_2,'US3');
+    const folderSchema=await inspectSchema(fg);assert.equal(folderSchema.scannedFiles,2);assert.equal(folderSchema.scannedSources,1);assert(folderSchema.sourceHeaders.some(h=>norm(h)==='isin_2'));
+    const pv=await previewSource(fg,'Folder','OrderID');assert.deepEqual(pv.values,['A','B']);assert.equal(pv.records,2);assert.equal(pv.scannedFiles,2);
+    const fd=dbOpen(path.join(root,'folder-check.sqlite'));try{const xx=fr.outputs.find(o=>o.kind==='xlsx');const rr=[];for await(const r of xlsxRows(xx.path,'Review Output',fd,{}))rr.push(r);assert.equal(rr[0].number,6);assert.equal(rr[1].number,8);assert.equal(rr[1].values[2],'PREFIX-B-01/02/2026');const dr=[];for await(const r of xlsxRows(xx.path,'Aligned Inputs',fd,{}))dr.push(r);assert.equal(dr[0].number,3);assert.equal(dr[1].number,5);assert.equal(dr[0].values[1],'ISIN');}finally{fd.close();}
+    // Worker failure recovery is separately verified through the HTTP job API.
+    console.log('PASS: CSV quoting; XLSX round-trip; four-workbook and mixed-source consolidation; collision-safe headers; filtering; lifecycle legs/counts/durations; occurrence counts; date handling; formula safety; configurable workbook placement; legacy profile migration; seven custom datasets (six selected); TSV and header aliases; source order; generic review; multiple distinct XLSX worksheets; header inspection; mixed-direction multi-column sorting; blanks/ties; global partition order; fixed/compact/custom columns; renamed and removed calculated fields; descending sequence; preserved raw worksheet; folder and recursive filename-pattern selection; row bounds; literal and length-prefixed joiners; duplicate export labels; custom worksheet names, row/column offsets; CSV/TSV/JSONL/JSON/XLSX outputs.');
+  }finally{await fsp.rm(root,{recursive:true,force:true});}
+}
+// Creates synthetic, non-confidential data and removes the test directory on completion.
+// The benchmark includes 89 source columns, with 12 populated fields per record.
+async function benchmarkMillion(){
+  const assert=require('node:assert/strict'),root=await fsp.mkdtemp(path.join(os.tmpdir(),'mrs-million-'));
+  console.log('Running the optional one-million-record benchmark. Temporary disk space is required: '+root);
+  try{
+    const p=defaults();p.workspace=path.join(root,'results');p.name='Million Row Benchmark';p.period='2026-01';
+    const h=['BUS_DT','OrderQTY','DSTEE','ISIN','OrderID','scrtztn_subtp_cd','isin','ISIN_2',...Array.from({length:81},(_,i)=>'Field_'+(i+1))];
+    assert.equal(h.length,89);
+    for(let source=0;source<4;source++){
+      const file=path.join(root,'source-'+source+'.csv');
+      async function* generated(){for(let i=0;i<250000;i++){
+        const a=Array(89).fill('');a[0]='2026-01-05 09:0'+source+':00';a[1]='100';a[2]=SOURCES[source];a[3]='US123';a[4]='ORDER_'+i;a[5]=i%2?'CORP DBT':'GLOB CORP';a[6]='ALT_'+i;a[7]='EXPLICIT';a[8]='NEW';a[9]='USD';a[10]='100.25';a[11]='Desk A';yield a;
+      }}
+      // Streaming generation; don't keep the four source files in memory.
+      async function* chunks(){yield csvLine(h);let b='',n=0;for await(const a of generated()){b+=csvLine(a);if(++n%1000===0){yield b;b='';}}if(b)yield b;}
+      await pipeline(Readable.from(chunks()),fs.createWriteStream(file,{flags:'wx'}));
+      p.sources[SOURCES[source]].file=file;
+    }
+    const started=Date.now(),result=await runReview(p,id()),elapsed=(Date.now()-started)/1000;
+    assert.equal(result.rawRecords,1000000);assert.equal(result.records,1000000);
+    const workbooks=result.outputs.filter(o=>o.kind==='xlsx');assert.equal(workbooks.length,4);
+    assert.equal(workbooks.reduce((n,o)=>n+o.dataRecords,0),1000000);assert.equal(workbooks.reduce((n,o)=>n+o.reviewRecords,0),1000000);
+    const first=result.preview[0];assert.equal(first[col('BW')],1);assert.equal(first[col('BX')],4);assert.equal(first[col('BY')],180);assert.equal(first[col('CA')],250000);
+    const disk=[];for(const o of result.outputs)disk.push({name:o.name,bytes:(await fsp.stat(o.path)).size});
+    console.log(JSON.stringify({test:'PASS',records:result.records,columns:89,populatedSourceFieldsPerRow:12,sourceFiles:4,workbooks:workbooks.length,seconds:elapsed,outputs:disk},null,2));
+  }finally{await fsp.rm(root,{recursive:true,force:true});}
+}
+
+if(!isMainThread)workerMain();
+else if(process.argv.includes('--self-test'))selfTest().catch(e=>{console.error(e.stack);process.exitCode=1;});
+else if(process.argv.includes('--benchmark-million'))benchmarkMillion().catch(e=>{console.error(e.stack);process.exitCode=1;});
+else main().catch(e=>{console.error(e.stack);process.exitCode=1;});
+
+      
